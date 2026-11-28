@@ -2,12 +2,30 @@
 """Emülatörde ekrandaki yazıya/etikete göre dokunma yardımcısı."""
 import re, subprocess, sys, time, xml.etree.ElementTree as ET
 
+LOG = "ci-out/ui-log.txt"
+
+def log(msg):
+    with open(LOG, "a") as f:
+        f.write(msg + "\n")
+
 def dump():
-    subprocess.run(["adb", "shell", "uiautomator", "dump", "/sdcard/ui.xml"], capture_output=True)
+    subprocess.run(["adb", "shell", "rm", "-f", "/sdcard/ui.xml"], capture_output=True)
+    r = subprocess.run(["adb", "shell", "uiautomator", "dump", "/sdcard/ui.xml"], capture_output=True, text=True)
     out = subprocess.run(["adb", "shell", "cat", "/sdcard/ui.xml"], capture_output=True, text=True).stdout
-    return ET.fromstring(out[out.find("<"):]) if "<" in out else None
+    if "<" not in out:
+        log("dump başarısız: " + (r.stdout + r.stderr).strip()[:300])
+        return None
+    try:
+        return ET.fromstring(out[out.find("<"):])
+    except Exception as e:
+        log("xml hatası: " + str(e))
+        return None
+
+def labels(root):
+    return [((n.get("text") or "") + "|" + (n.get("content-desc") or "")).strip("|") for n in root.iter("node") if (n.get("text") or n.get("content-desc"))]
 
 def find(label, tries=6):
+    last = None
     for _ in range(tries):
         root = dump()
         if root is not None:
@@ -16,7 +34,12 @@ def find(label, tries=6):
                 if label.lower() in t.lower():
                     x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.get("bounds")))
                     return (x1 + x2) // 2, (y1 + y2) // 2
+            last = root
         time.sleep(1.5)
+    try:
+        log(f"'{label}' bulunamadı. Ekrandakiler: " + ", ".join(labels(last))[:800])
+    except Exception:
+        pass
     return None
 
 if __name__ == "__main__":
