@@ -96,6 +96,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -784,7 +786,8 @@ private fun Composer(
             BasicTextField(
                 value = value, onValueChange = onValue, maxLines = 6,
                 textStyle = TextStyle(color = p.text, fontSize = 15.sp, fontFamily = Jakarta, lineHeight = 20.sp),
-                cursorBrush = SolidColor(p.primary), modifier = Modifier.fillMaxWidth()
+                cursorBrush = SolidColor(p.primary),
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Mesaj yaz" }
             )
         }
         Spacer(Modifier.width(8.dp))
