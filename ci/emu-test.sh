@@ -27,6 +27,9 @@ if [ -n "${TEST_SEED:-}" ]; then
     shot 05-gonderildi 7
     ui long "Emulator testi"; shot 06-mesaj-islemleri 3
     adb shell input keyevent 4; sleep 2; ui tap "Geri"; shot 07-geri-donus 3
+    for perm in CAMERA RECORD_AUDIO POST_NOTIFICATIONS; do adb shell pm grant com.erkam.peyk android.permission.$perm || true; done
+    ui tap "Test Veli"; sleep 4; ui tap "Görüntülü arama"; shot 07b-goruntulu-arama 12
+    ui tap "Aramayı bitir"; sleep 3; ui tap "Geri"; sleep 2
     ui tap "Aramalar"; shot 08-aramalar 4
     ui tap "Profil"; shot 09-profil 4
     ui tap "Hesap ve gizlilik"; shot 10-okundu 4
