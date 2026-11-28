@@ -29,7 +29,8 @@ if [ -n "${TEST_SEED:-}" ]; then
     adb shell input keyevent 4; sleep 2; ui tap "Geri"; shot 07-geri-donus 3
     for perm in CAMERA RECORD_AUDIO POST_NOTIFICATIONS; do adb shell pm grant com.erkam.peyk android.permission.$perm || true; done
     ui tap "Test Veli"; sleep 4; ui tap "Görüntülü arama"; shot 07b-goruntulu-arama 12
-    ui tap "Aramayı bitir"; sleep 3; ui tap "Geri"; sleep 2
+    ui tap "Aramayı bitir"; sleep 4; ui tap "Geri"; sleep 3
+    python3 ci/ui.py has "Aramalar" >/dev/null || { adb shell input keyevent 4; sleep 3; }
     ui tap "Aramalar"; shot 08-aramalar 4
     ui tap "Profil"; shot 09-profil 4
     ui tap "Hesap ve gizlilik"; shot 10-okundu 4

@@ -267,7 +267,9 @@ object CallManager {
         runCatching {
             r.connect(creds.second, creds.first)
             r.localParticipant.setMicrophoneEnabled(true)
-            if (call.video) r.localParticipant.setCameraEnabled(true)
+            // Kamera açılamazsa arama düşmesin, sesli devam etsin
+            if (call.video) runCatching { r.localParticipant.setCameraEnabled(true) }
+                .onFailure { _state.update { s -> s?.copy(cameraOn = false) } }
             _state.update { it?.copy(connected = true, startedAt = System.currentTimeMillis()) }
             startService(ctx, call.video)
             refresh()
