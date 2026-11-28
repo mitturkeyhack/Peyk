@@ -39,4 +39,5 @@ if [ -n "${TEST_SEED:-}" ]; then
 fi
 adb logcat -d -b crash > $OUT/cokme.txt
 adb logcat -d '*:E' | grep -iE "peyk|AndroidRuntime|FATAL" | tail -200 > $OUT/hatalar.txt
+for f in $OUT/*.txt; do [ -s "$f" ] || echo "(boş)" > "$f"; done
 echo "bitti"
