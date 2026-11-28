@@ -35,7 +35,7 @@ android {
 
         buildConfigField("String", "SUPABASE_URL", "\"${prop("SUPABASE_URL", "https://dhkhlptixkbyennclhji.supabase.co")}\"")
         buildConfigField("String", "SUPABASE_KEY", "\"${prop("SUPABASE_KEY", "sb_publishable_TSKGByByQcjLoa5F7FseeQ_bMDGErae")}\"")
-        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"${prop("GOOGLE_WEB_CLIENT_ID")}\"")
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"${prop("GOOGLE_WEB_CLIENT_ID", "1030080823258-970is25dnpg2c9ku33qposjbpovbvu0k.apps.googleusercontent.com")}\"")
         buildConfigField("String", "LIVEKIT_URL", "\"${prop("LIVEKIT_URL")}\"")
     }
 
