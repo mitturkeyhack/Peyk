@@ -39,12 +39,14 @@ jobs:
             echo "::error::GitHub'da PEYK_KEYSTORE_PASSWORD gizli anahtarı eklenmemiş (Settings > Secrets and variables > Actions)."
             exit 1
           fi
+          PASS="$(printf '%s' "$PASS" | tr -d '[:space:]')"
           openssl enc -d -aes-256-cbc -pbkdf2 -in signing/peyk-release.jks.enc -out "$RUNNER_TEMP/peyk.jks" -pass pass:"$PASS"
           echo "PEYK_KEYSTORE=$RUNNER_TEMP/peyk.jks" >> "$GITHUB_ENV"
+          echo "::add-mask::$PASS"
+          echo "PEYK_KEYSTORE_PASSWORD=$PASS" >> "$GITHUB_ENV"
 
       - name: APK derle
         env:
-          PEYK_KEYSTORE_PASSWORD: ${{ secrets.PEYK_KEYSTORE_PASSWORD }}
           PEYK_VERSION_CODE: ${{ github.run_number }}
           PEYK_VERSION_NAME: 1.0.${{ github.run_number }}
         run: |
