@@ -7,12 +7,41 @@ const ANON = Deno.env.get("SUPABASE_ANON_KEY")!;
 const SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const GEMINI = Deno.env.get("GEMINI_API_KEY");
 const MODEL = Deno.env.get("GEMINI_MODEL") ?? "gemini-flash-latest";
+const EVREN = Deno.env.get("EVREN_API_KEY");
+const EVREN_URL = Deno.env.get("EVREN_BASE_URL") ?? "https://evren-llmapi.ssyz.org.tr/v1";
+const EVREN_MODEL = Deno.env.get("EVREN_MODEL") ?? "gemma-4-31b";
+
+/** Yazılı işler: EVREN varsa EVREN, yoksa Gemini */
+async function chat(prompt: string, system: string): Promise<string> {
+  if (EVREN) {
+    const r = await fetch(`${EVREN_URL}/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${EVREN}` },
+      body: JSON.stringify({
+        model: EVREN_MODEL, temperature: 0.4, max_tokens: 2048, thinking: false,
+        messages: [{ role: "system", content: system }, { role: "user", content: prompt }],
+      }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      const code = d?.error?.code ?? d?.code ?? "";
+      if (String(code).includes("terms")) throw new Error("EVREN kullanım şartları henüz kabul edilmemiş");
+      if (r.status === 429) throw new Error("EVREN şu an yoğun, biraz sonra dene");
+      if (!GEMINI) throw new Error(d?.error?.message ?? "EVREN cevap vermedi");
+    } else {
+      const t = String(d?.choices?.[0]?.message?.content ?? "").replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+      if (t) return t;
+      if (!GEMINI) throw new Error("EVREN boş cevap verdi, tekrar dene");
+    }
+  }
+  return gemini([{ text: prompt }], system);
+}
 
 const json = (o: unknown, status = 200) =>
   new Response(JSON.stringify(o), { status, headers: { "Content-Type": "application/json" } });
 
 async function gemini(parts: unknown[], system: string): Promise<string> {
-  if (!GEMINI) throw new Error("Yapay zekâ anahtarı henüz eklenmedi");
+  if (!GEMINI) throw new Error(EVREN ? "Sesli mesajı yazıya çevirmek için Gemini anahtarı gerekli" : "Yapay zekâ anahtarı henüz eklenmedi");
   const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${GEMINI}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -54,7 +83,7 @@ Deno.serve(async (req) => {
       }).join("\n");
 
     if (action === "ask") {
-      const text = await gemini([{ text: String(body.prompt ?? "") }], SYSTEM);
+      const text = await chat(String(body.prompt ?? ""), SYSTEM);
       return json({ text });
     }
 
@@ -67,7 +96,7 @@ Deno.serve(async (req) => {
       if (error) return json({ error: "Sohbete erişim yok" }, 403);
       if (!msgs?.length) return json({ text: "Kaçırdığın yeni mesaj yok." });
       const nm = await names([...new Set(msgs.map((m) => m.sender_id).filter(Boolean))] as string[]);
-      const text = await gemini([{ text: `Aşağıdaki grup mesajlarını, okumayan biri için en fazla 3 kısa cümleyle özetle. Alınan kararları, saatleri ve kimin ne yapacağını öne çıkar.\n\n${transcript(msgs, nm)}` }], SYSTEM);
+      const text = await chat(`Aşağıdaki grup mesajlarını, okumayan biri için en fazla 3 kısa cümleyle özetle. Alınan kararları, saatleri ve kimin ne yapacağını öne çıkar.\n\n${transcript(msgs, nm)}`, SYSTEM);
       return json({ text });
     }
 
@@ -80,7 +109,7 @@ Deno.serve(async (req) => {
       const nm = await names((mem ?? []).map((m) => m.user_id));
       const ctx = transcript((msgs ?? []).reverse(), nm);
       const asker = nm[me] ?? "Bir kullanıcı";
-      const text = await gemini([{ text: `Sohbetin son mesajları:\n${ctx}\n\n${asker} sana şunu sordu: ${body.prompt}\nGruptaki herkesin göreceği tek bir mesajla cevap ver.` }], SYSTEM);
+      const text = await chat(`Sohbetin son mesajları:\n${ctx}\n\n${asker} sana şunu sordu: ${body.prompt}\nGruptaki herkesin göreceği tek bir mesajla cevap ver.`, SYSTEM);
       await admin.from("messages").insert({ conversation_id: conv, sender_id: null, kind: "assistant", body: text });
       return json({ text });
     }
