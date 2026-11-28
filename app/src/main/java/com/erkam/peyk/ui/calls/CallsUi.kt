@@ -101,6 +101,8 @@ import com.erkam.peyk.ui.theme.LocalPeyk
 import com.erkam.peyk.util.shareText
 import com.erkam.peyk.util.toast
 import io.livekit.android.renderer.TextureViewRenderer
+import io.livekit.android.room.track.RemoteVideoTrack
+import io.livekit.android.room.track.video.ViewVisibility
 import io.livekit.android.room.track.VideoTrack
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -338,6 +340,10 @@ fun CallScreen(s: CallUi) {
                 }
                 Text(status, color = Color(0xFFA9B0C0), fontSize = 13.sp)
             }
+            if (s.weak && s.connected && s.error == null) {
+                Text("Bağlantı zayıf", color = Color(0xFF0B0E14), fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xFFE8A317)).padding(horizontal = 10.dp, vertical = 5.dp))
+            }
         }
         Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
             if (s.error != null) {
@@ -417,7 +423,7 @@ private fun VideoRenderer(track: VideoTrack, mirror: Boolean) {
             TextureViewRenderer(c).also { r ->
                 room.initVideoRenderer(r)
                 r.setMirror(mirror)
-                track.addRenderer(r)
+                if (track is RemoteVideoTrack) track.addRenderer(r, ViewVisibility(r)) else track.addRenderer(r)
             }
         },
         onRelease = { r -> runCatching { track.removeRenderer(r); r.release() } },

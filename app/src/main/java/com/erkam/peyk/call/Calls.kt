@@ -22,7 +22,18 @@ import io.github.jan.supabase.realtime.RealtimeChannel
 import io.github.jan.supabase.realtime.channel
 import io.github.jan.supabase.realtime.decodeRecord
 import io.github.jan.supabase.realtime.postgresChangeFlow
+import io.livekit.android.AudioOptions
 import io.livekit.android.LiveKit
+import io.livekit.android.LiveKitOverrides
+import io.livekit.android.RoomOptions
+import io.livekit.android.room.participant.AudioTrackPublishDefaults
+import io.livekit.android.room.participant.ConnectionQuality
+import io.livekit.android.room.participant.VideoTrackPublishDefaults
+import io.livekit.android.room.track.LocalAudioTrackOptions
+import io.livekit.android.room.track.LocalVideoTrackOptions
+import io.livekit.android.room.track.VideoPreset169
+import com.twilio.audioswitch.AudioDevice
+import livekit.org.webrtc.RtpParameters
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
 import io.livekit.android.room.Room
@@ -61,6 +72,7 @@ data class CallUi(
     val participants: List<CallParticipant> = emptyList(),
     val startedAt: Long = System.currentTimeMillis(),
     val assistantMode: Boolean = false,
+    val weak: Boolean = false,
 )
 
 data class IncomingCall(val call: Call, val title: String)
@@ -213,13 +225,34 @@ object CallManager {
             return
         }
         val ctx = PeykApp.instance
-        val r = LiveKit.create(appContext = ctx)
+        val r = LiveKit.create(appContext = ctx, options = roomOptions(), overrides = overrides())
+        // Sesli aramada ahize, görüntülüde hoparlör. Kulaklık / Bluetooth varsa her zaman onlar.
+        runCatching {
+            r.audioSwitchHandler?.preferredDeviceList = listOf(
+                AudioDevice.BluetoothHeadset::class.java,
+                AudioDevice.WiredHeadset::class.java,
+                if (call.video) AudioDevice.Speakerphone::class.java else AudioDevice.Earpiece::class.java,
+                if (call.video) AudioDevice.Earpiece::class.java else AudioDevice.Speakerphone::class.java,
+            )
+        }
+        _state.update { it?.copy(speakerOn = call.video) }
         room = r
         eventsJob?.cancel()
         eventsJob = PeykApp.appScope.launch {
             r.events.collect { e ->
                 when (e) {
                     is RoomEvent.Disconnected -> { if (_state.value != null) hangup(remote = true) }
+                    is RoomEvent.ConnectionQualityChanged -> {
+                        if (e.participant == r.localParticipant) {
+                            val weak = e.quality == ConnectionQuality.POOR || e.quality == ConnectionQuality.LOST
+                            _state.update { it?.copy(weak = weak) }
+                        }
+                    }
+                    is RoomEvent.ActiveSpeakersChanged, is RoomEvent.TrackSubscribed, is RoomEvent.TrackUnsubscribed,
+                    is RoomEvent.TrackMuted, is RoomEvent.TrackUnmuted, is RoomEvent.TrackPublished, is RoomEvent.TrackUnpublished,
+                    is RoomEvent.LocalTrackSubscribed, is RoomEvent.ParticipantConnected -> refresh()
+                    is RoomEvent.Reconnecting -> _state.update { it?.copy(weak = true) }
+                    is RoomEvent.Reconnected -> { _state.update { it?.copy(weak = false) }; refresh() }
                     is RoomEvent.ParticipantDisconnected -> {
                         refresh()
                         if (r.remoteParticipants.isEmpty() && _state.value?.connected == true) {
@@ -227,7 +260,7 @@ object CallManager {
                             if (conv?.get("kind")?.toString()?.contains("direct") == true) hangup()
                         }
                     }
-                    else -> refresh()
+                    else -> {}
                 }
             }
         }
@@ -242,6 +275,35 @@ object CallManager {
             _state.update { s -> s?.copy(error = "Bağlanılamadı: ${it.message ?: "bilinmeyen hata"}") }
         }
     }
+
+    // Kalite ayarları: yankı/gürültü engelleme, 720p, zayıf internette kendini ayarlayan görüntü
+    private fun roomOptions() = RoomOptions(
+        adaptiveStream = true,
+        dynacast = true,
+        audioTrackCaptureDefaults = LocalAudioTrackOptions(
+            noiseSuppression = true, echoCancellation = true, autoGainControl = true,
+            highPassFilter = true, typingNoiseDetection = true,
+        ),
+        videoTrackCaptureDefaults = LocalVideoTrackOptions(captureParams = VideoPreset169.H720.capture),
+        audioTrackPublishDefaults = AudioTrackPublishDefaults(audioBitrate = 32_000, dtx = true, red = true),
+        videoTrackPublishDefaults = VideoTrackPublishDefaults(
+            videoEncoding = VideoPreset169.H720.encoding,
+            simulcast = true,
+            videoCodec = "vp8",
+            degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE,
+            simulcastLayers = listOf(VideoPreset169.H180, VideoPreset169.H360),
+        ),
+    )
+
+    // Ucuz telefonların donanım yankı engelleyicisi kötü çalışıyor; WebRTC'nin kendi engelleyicisini kullan.
+    private fun overrides() = LiveKitOverrides(
+        audioOptions = AudioOptions(
+            javaAudioDeviceModuleCustomizer = { b ->
+                b.setUseHardwareAcousticEchoCanceler(false)
+                b.setUseHardwareNoiseSuppressor(false)
+            },
+        ),
+    )
 
     fun refresh() {
         val r = room ?: return

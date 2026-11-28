@@ -260,9 +260,9 @@ fun ReadReceiptsScreen(nav: Nav) {
             Column(Modifier.padding(horizontal = 20.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(p.dark).padding(16.dp)) {
                 val sample = contacts.firstOrNull { it.id in allowed }
                 val sample2 = contacts.firstOrNull { it.id !in allowed }
-                ReceiptSample(sample?.name ?: "Annem", sample?.id ?: "a", true, mode)
+                ReceiptSample(sample?.name ?: "Arkadaşın", sample?.id ?: "a", true, mode)
                 Box(Modifier.padding(vertical = 10.dp).fillMaxWidth().height(1.dp).background(Color(0xFF232A3A)))
-                ReceiptSample(sample2?.name ?: "Yusuf", sample2?.id ?: "y", false, mode)
+                ReceiptSample(sample2?.name ?: "Başka biri", sample2?.id ?: "y", false, mode)
             }
         }
         item {
