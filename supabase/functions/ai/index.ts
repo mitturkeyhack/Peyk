@@ -1,0 +1,111 @@
+// Peyk Asistan: özet, soru-cevap, sohbette @asistan, sesli mesajı yazıya çevirme, arama notu
+import { createClient } from "npm:@supabase/supabase-js@2";
+import { encodeBase64 } from "jsr:@std/encoding/base64";
+
+const URL_ = Deno.env.get("SUPABASE_URL")!;
+const ANON = Deno.env.get("SUPABASE_ANON_KEY")!;
+const SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const GEMINI = Deno.env.get("GEMINI_API_KEY");
+const MODEL = Deno.env.get("GEMINI_MODEL") ?? "gemini-flash-latest";
+
+const json = (o: unknown, status = 200) =>
+  new Response(JSON.stringify(o), { status, headers: { "Content-Type": "application/json" } });
+
+async function gemini(parts: unknown[], system: string): Promise<string> {
+  if (!GEMINI) throw new Error("Yapay zekâ anahtarı henüz eklenmedi");
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${GEMINI}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: system }] },
+      contents: [{ role: "user", parts }],
+      generationConfig: { temperature: 0.4, maxOutputTokens: 800 },
+    }),
+  });
+  const d = await r.json();
+  if (!r.ok) throw new Error(d?.error?.message ?? "Yapay zekâ hatası");
+  return (d.candidates?.[0]?.content?.parts ?? []).map((p: { text?: string }) => p.text ?? "").join("").trim();
+}
+
+const SYSTEM = "Sen Peyk mesajlaşma uygulamasının yardımcısı 'Peyk Asistan'sın. Her zaman Türkçe, kısa, samimi ve net cevap ver. Emoji kullanma. Bilmediğin şeyi uydurma.";
+
+Deno.serve(async (req) => {
+  try {
+    const auth = req.headers.get("Authorization") ?? "";
+    const user = createClient(URL_, ANON, { global: { headers: { Authorization: auth } } });
+    const admin = createClient(URL_, SERVICE);
+    const { data: u } = await user.auth.getUser();
+    if (!u?.user) return json({ error: "Giriş gerekli" }, 401);
+    const me = u.user.id;
+    const body = await req.json();
+    const action = body.action as string;
+
+    const names = async (ids: string[]) => {
+      const { data } = await admin.from("profiles").select("id, display_name").in("id", ids.length ? ids : ["00000000-0000-0000-0000-000000000000"]);
+      return Object.fromEntries((data ?? []).map((p) => [p.id, p.display_name || "Biri"]));
+    };
+    const transcript = (msgs: any[], nm: Record<string, string>) =>
+      msgs.map((m) => {
+        const who = m.sender_id ? nm[m.sender_id] ?? "Biri" : "Peyk Asistan";
+        const txt = m.kind === "text" || m.kind === "assistant" ? m.body
+          : m.kind === "voice" ? `[sesli mesaj] ${m.transcript ?? ""}`
+          : m.kind === "poll" ? `[anket] ${m.body}` : `[${m.kind}]`;
+        return `${who}: ${txt ?? ""}`;
+      }).join("\n");
+
+    if (action === "ask") {
+      const text = await gemini([{ text: String(body.prompt ?? "") }], SYSTEM);
+      return json({ text });
+    }
+
+    if (action === "summarize") {
+      const conv = body.conversation_id;
+      const { data: r } = await user.from("member_reads").select("last_read_at").eq("conversation_id", conv).eq("user_id", me).maybeSingle();
+      const since = r?.last_read_at ?? "1970-01-01";
+      const { data: msgs, error } = await user.from("messages").select("sender_id, kind, body, transcript, created_at")
+        .eq("conversation_id", conv).gt("created_at", since).order("created_at", { ascending: true }).limit(300);
+      if (error) return json({ error: "Sohbete erişim yok" }, 403);
+      if (!msgs?.length) return json({ text: "Kaçırdığın yeni mesaj yok." });
+      const nm = await names([...new Set(msgs.map((m) => m.sender_id).filter(Boolean))] as string[]);
+      const text = await gemini([{ text: `Aşağıdaki grup mesajlarını, okumayan biri için en fazla 3 kısa cümleyle özetle. Alınan kararları, saatleri ve kimin ne yapacağını öne çıkar.\n\n${transcript(msgs, nm)}` }], SYSTEM);
+      return json({ text });
+    }
+
+    if (action === "assistant") {
+      const conv = body.conversation_id;
+      const { data: msgs, error } = await user.from("messages").select("sender_id, kind, body, transcript, created_at")
+        .eq("conversation_id", conv).order("created_at", { ascending: false }).limit(30);
+      if (error) return json({ error: "Sohbete erişim yok" }, 403);
+      const { data: mem } = await user.from("conversation_members").select("user_id").eq("conversation_id", conv);
+      const nm = await names((mem ?? []).map((m) => m.user_id));
+      const ctx = transcript((msgs ?? []).reverse(), nm);
+      const asker = nm[me] ?? "Bir kullanıcı";
+      const text = await gemini([{ text: `Sohbetin son mesajları:\n${ctx}\n\n${asker} sana şunu sordu: ${body.prompt}\nGruptaki herkesin göreceği tek bir mesajla cevap ver.` }], SYSTEM);
+      await admin.from("messages").insert({ conversation_id: conv, sender_id: null, kind: "assistant", body: text });
+      return json({ text });
+    }
+
+    if (action === "transcribe" || action === "call_note") {
+      const { data: m, error } = await user.from("messages").select("id, conversation_id, media_path, kind, sender_id").eq("id", body.message_id).single();
+      if (error || !m?.media_path) return json({ error: "Sesli mesaj bulunamadı" }, 404);
+      const { data: file, error: dlErr } = await admin.storage.from("media").download(m.media_path);
+      if (dlErr || !file) return json({ error: "Ses indirilemedi" }, 500);
+      const b64 = encodeBase64(new Uint8Array(await file.arrayBuffer()));
+      const text = await gemini([
+        { inlineData: { mimeType: "audio/mp4", data: b64 } },
+        { text: "Bu ses kaydını olduğu gibi Türkçe yazıya dök. Sadece söyleneni yaz, yorum ekleme." },
+      ], "Sen bir ses yazıya dökme aracısın.");
+      await admin.from("messages").update({ transcript: text }).eq("id", m.id);
+      if (action === "call_note" && m.sender_id === me) {
+        const { data: mem } = await admin.from("conversation_members").select("user_id").eq("conversation_id", m.conversation_id);
+        const rows = (mem ?? []).filter((x) => x.user_id !== me).map((x) => ({ call_id: body.call_id ?? null, owner_id: x.user_id, caller_id: me, note: text }));
+        if (rows.length) await admin.from("call_notes").insert(rows);
+      }
+      return json({ text });
+    }
+
+    return json({ error: "Bilinmeyen işlem" }, 400);
+  } catch (e) {
+    return json({ error: (e as Error).message ?? "Hata" }, 200);
+  }
+});

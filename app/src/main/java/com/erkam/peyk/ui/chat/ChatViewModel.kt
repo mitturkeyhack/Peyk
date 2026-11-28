@@ -1,0 +1,415 @@
+package com.erkam.peyk.ui.chat
+
+import android.content.Context
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.erkam.peyk.PeykApp
+import com.erkam.peyk.Prefs
+import com.erkam.peyk.Reminder
+import com.erkam.peyk.call.CallManager
+import com.erkam.peyk.data.Backend
+import com.erkam.peyk.data.MemberRead
+import com.erkam.peyk.data.MemberWithProfile
+import com.erkam.peyk.data.Message
+import com.erkam.peyk.data.NewMessage
+import com.erkam.peyk.data.PollOption
+import com.erkam.peyk.data.PollVote
+import com.erkam.peyk.data.Repo
+import com.erkam.peyk.push.Notifier
+import com.erkam.peyk.util.mimeOf
+import com.erkam.peyk.util.readBytes
+import com.erkam.peyk.util.readImageBytes
+import io.github.jan.supabase.postgrest.query.filter.FilterOperator
+import io.github.jan.supabase.realtime.PostgresAction
+import io.github.jan.supabase.realtime.RealtimeChannel
+import io.github.jan.supabase.realtime.broadcast
+import io.github.jan.supabase.realtime.broadcastFlow
+import io.github.jan.supabase.realtime.channel
+import io.github.jan.supabase.realtime.decodeRecord
+import io.github.jan.supabase.realtime.postgresChangeFlow
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.add
+import java.io.File
+import java.time.OffsetDateTime
+import java.util.UUID
+
+data class Pending(val msg: NewMessage, val secondsLeft: Int)
+
+data class ChatInfo(
+    val kind: String = "direct",
+    val title: String = "",
+    val avatarPath: String? = null,
+    val secretMode: Boolean = false,
+    val otherId: String? = null,
+    val mutedUntil: String? = null,
+) { val isGroup get() = kind == "group" }
+
+class ChatViewModel(val conv: String) : ViewModel() {
+    private val _info = MutableStateFlow(ChatInfo())
+    val info: StateFlow<ChatInfo> = _info.asStateFlow()
+    private val _members = MutableStateFlow<List<MemberWithProfile>>(emptyList())
+    val members: StateFlow<List<MemberWithProfile>> = _members.asStateFlow()
+    private val _messages = MutableStateFlow<List<Message>>(emptyList())
+    val messages: StateFlow<List<Message>> = _messages.asStateFlow()
+    private val _pending = MutableStateFlow<List<Pending>>(emptyList())
+    val pending: StateFlow<List<Pending>> = _pending.asStateFlow()
+    private val _reads = MutableStateFlow<Map<String, OffsetDateTime>>(emptyMap())
+    val reads: StateFlow<Map<String, OffsetDateTime>> = _reads.asStateFlow()
+    private val _options = MutableStateFlow<Map<String, List<PollOption>>>(emptyMap())
+    val options: StateFlow<Map<String, List<PollOption>>> = _options.asStateFlow()
+    private val _votes = MutableStateFlow<Map<String, List<PollVote>>>(emptyMap())
+    val votes: StateFlow<Map<String, List<PollVote>>> = _votes.asStateFlow()
+    private val _typing = MutableStateFlow<Set<String>>(emptySet())
+    val typing: StateFlow<Set<String>> = _typing.asStateFlow()
+    private val _busy = MutableStateFlow<String?>(null)
+    val busy: StateFlow<String?> = _busy.asStateFlow()
+    private val _toast = MutableStateFlow<String?>(null)
+    val toast: StateFlow<String?> = _toast.asStateFlow()
+    private val _loading = MutableStateFlow(true)
+    val loading: StateFlow<Boolean> = _loading.asStateFlow()
+    private var endReached = false
+
+    private var channel: RealtimeChannel? = null
+    private val timers = mutableMapOf<String, Job>()
+    private var lastTypingSent = 0L
+    private val typingJobs = mutableMapOf<String, Job>()
+
+    val me get() = Backend.myId ?: ""
+
+    init {
+        PeykApp.openConversation = conv
+        viewModelScope.launch { load() }
+        viewModelScope.launch { subscribe() }
+    }
+
+    private suspend fun load() {
+        runCatching {
+            val obj = Repo.conversationInfo(conv)
+            val kind = obj?.get("kind")?.jsonPrimitive?.content ?: "direct"
+            val members = Repo.members(conv)
+            _members.value = members
+            val other = members.firstOrNull { it.userId != me }
+            val mine = runCatching { Repo.conversations().firstOrNull { it.id == conv } }.getOrNull()
+            _info.value = ChatInfo(
+                kind = kind,
+                title = if (kind == "group") obj?.get("title")?.jsonPrimitive?.content ?: "Grup" else other?.profiles?.name ?: "Peyk kullanıcısı",
+                avatarPath = if (kind == "group") obj?.get("avatar_path")?.jsonPrimitive?.content?.takeIf { it != "null" } else other?.profiles?.avatarPath,
+                secretMode = obj?.get("secret_mode")?.jsonPrimitive?.content == "true",
+                otherId = if (kind == "direct") other?.userId else null,
+                mutedUntil = mine?.mutedUntil,
+            )
+            val list = Repo.messages(conv).reversed()
+            _messages.value = list
+            endReached = list.size < 60
+            loadPolls(list)
+            refreshReads()
+            Repo.markRead(conv)
+        }.onFailure { _toast.value = "Sohbet yüklenemedi" }
+        _loading.value = false
+    }
+
+    fun loadOlder() {
+        if (endReached || _loading.value) return
+        val first = _messages.value.firstOrNull()?.createdAt ?: return
+        _loading.value = true
+        viewModelScope.launch {
+            runCatching { Repo.messages(conv, before = first).reversed() }.onSuccess { older ->
+                if (older.size < 60) endReached = true
+                _messages.update { (older + it).distinctBy { m -> m.id } }
+                loadPolls(older)
+            }
+            _loading.value = false
+        }
+    }
+
+    private suspend fun loadPolls(list: List<Message>) {
+        val ids = list.filter { it.kind == "poll" }.map { it.id }
+        if (ids.isEmpty()) return
+        val opts = Repo.pollOptions(ids).groupBy { it.messageId }
+        val votes = Repo.pollVotes(ids).groupBy { it.messageId }
+        _options.update { it + opts }
+        _votes.update { it + ids.associateWith { id -> votes[id] ?: emptyList() } }
+    }
+
+    private suspend fun refreshReads() {
+        _reads.value = Repo.reads(conv).mapNotNull { r -> r.time?.let { r.userId to it } }.toMap()
+    }
+
+    private suspend fun subscribe() {
+        runCatching {
+            val ch = Backend.client.channel("peyk-chat-$conv")
+            channel = ch
+            val msgFlow = ch.postgresChangeFlow<PostgresAction>(schema = "public") {
+                table = "messages"
+                filter("conversation_id", FilterOperator.EQ, conv)
+            }
+            val readFlow = ch.postgresChangeFlow<PostgresAction>(schema = "public") {
+                table = "member_reads"
+                filter("conversation_id", FilterOperator.EQ, conv)
+            }
+            val voteFlow = ch.postgresChangeFlow<PostgresAction>(schema = "public") { table = "poll_votes" }
+            val typingFlow = ch.broadcastFlow<JsonObject>(event = "typing")
+            ch.subscribe()
+            viewModelScope.launch {
+                msgFlow.collect { a ->
+                    when (a) {
+                        is PostgresAction.Insert -> {
+                            val m = a.decodeRecord<Message>()
+                            _messages.update { (it.filterNot { x -> x.id == m.id } + m).sortedBy { x -> x.createdAt } }
+                            if (m.kind == "poll") loadPolls(listOf(m))
+                            if (m.senderId != me) {
+                                m.senderId?.let { s -> _typing.update { it - s } }
+                                if (PeykApp.foreground && PeykApp.openConversation == conv) Repo.markRead(conv)
+                            }
+                        }
+                        is PostgresAction.Update -> {
+                            val m = a.decodeRecord<Message>()
+                            _messages.update { list -> list.map { if (it.id == m.id) m else it } }
+                        }
+                        is PostgresAction.Delete -> {
+                            val id = a.oldRecord["id"]?.jsonPrimitive?.content
+                            if (id != null) _messages.update { list -> list.filterNot { it.id == id } }
+                        }
+                        else -> {}
+                    }
+                }
+            }
+            viewModelScope.launch { readFlow.collect { refreshReads() } }
+            viewModelScope.launch {
+                voteFlow.collect {
+                    val ids = _messages.value.filter { it.kind == "poll" }.map { it.id }
+                    if (ids.isNotEmpty()) {
+                        val votes = Repo.pollVotes(ids).groupBy { it.messageId }
+                        _votes.value = ids.associateWith { id -> votes[id] ?: emptyList() }
+                    }
+                }
+            }
+            viewModelScope.launch {
+                typingFlow.collect { obj ->
+                    val uid = obj["user"]?.jsonPrimitive?.content ?: return@collect
+                    if (uid == me) return@collect
+                    _typing.update { it + uid }
+                    typingJobs[uid]?.cancel()
+                    typingJobs[uid] = viewModelScope.launch { delay(4000); _typing.update { it - uid } }
+                }
+            }
+        }
+    }
+
+    fun onTyping() {
+        val now = System.currentTimeMillis()
+        if (now - lastTypingSent < 2500) return
+        lastTypingSent = now
+        val ch = channel ?: return
+        viewModelScope.launch { runCatching { ch.broadcast(event = "typing", message = buildJsonObject { put("user", me) }) } }
+    }
+
+    // ---------- Gönderme (geri al ile) ----------
+    fun send(text: String, replyTo: String?, mentions: List<String>, silent: Boolean) {
+        val body = text.trim()
+        if (body.isEmpty()) return
+        val m = NewMessage(
+            id = UUID.randomUUID().toString(), conversationId = conv, senderId = me, kind = "text", body = body,
+            replyTo = replyTo, mentions = mentions.distinct(), silentMention = silent && mentions.isNotEmpty()
+        )
+        queue(m) {
+            if (body.contains("@asistan", ignoreCase = true)) askAssistant(body)
+        }
+    }
+
+    private fun queue(m: NewMessage, after: suspend () -> Unit = {}) {
+        val secs = Prefs.undoSeconds
+        if (secs <= 0) {
+            viewModelScope.launch { deliver(m); after() }
+            return
+        }
+        _pending.update { it + Pending(m, secs) }
+        timers[m.id] = viewModelScope.launch {
+            for (left in secs - 1 downTo 0) {
+                delay(1000)
+                _pending.update { list -> list.map { if (it.msg.id == m.id) it.copy(secondsLeft = left) else it } }
+            }
+            _pending.update { list -> list.filterNot { it.msg.id == m.id } }
+            timers.remove(m.id)
+            deliver(m)
+            after()
+        }
+    }
+
+    private suspend fun deliver(m: NewMessage) {
+        runCatching { Repo.send(m) }
+            .onSuccess { sent -> _messages.update { (it.filterNot { x -> x.id == sent.id } + sent).sortedBy { x -> x.createdAt } } }
+            .onFailure { _toast.value = "Mesaj gönderilemedi" }
+    }
+
+    /** Geri al: mesaj hiç gitmez; metni geri döndürür */
+    fun undo(id: String): String? {
+        timers.remove(id)?.cancel()
+        val p = _pending.value.firstOrNull { it.msg.id == id }
+        _pending.update { list -> list.filterNot { it.msg.id == id } }
+        return p?.msg?.body
+    }
+
+    /** Ekran kapanırken bekleyenleri hemen gönder */
+    fun flushPending() {
+        val list = _pending.value
+        _pending.value = emptyList()
+        timers.values.forEach { it.cancel() }
+        timers.clear()
+        list.forEach { p -> PeykApp.appScope.launch { runCatching { Repo.send(p.msg) } } }
+    }
+
+    fun sendMedia(ctx: Context, uri: Uri) {
+        viewModelScope.launch {
+            _busy.value = "Yükleniyor…"
+            runCatching {
+                val mime = mimeOf(ctx, uri)
+                val isVideo = mime.startsWith("video")
+                val bytes = if (isVideo) readBytes(ctx, uri) else readImageBytes(ctx, uri)
+                if (bytes.size > 50 * 1024 * 1024) error("Dosya 50 MB'tan büyük")
+                val path = Repo.uploadMedia(conv, bytes, if (isVideo) "mp4" else "jpg")
+                deliver(NewMessage(id = UUID.randomUUID().toString(), conversationId = conv, senderId = me, kind = if (isVideo) "video" else "image", mediaPath = path,
+                    mediaMeta = buildJsonObject { put("mime", mime); put("size", bytes.size) }))
+            }.onFailure { _toast.value = "Gönderilemedi: ${it.message ?: ""}" }
+            _busy.value = null
+        }
+    }
+
+    fun sendVoice(file: File, durationMs: Long, wave: List<Int>) {
+        viewModelScope.launch {
+            runCatching {
+                val path = Repo.uploadMedia(conv, file.readBytes(), "m4a")
+                file.delete()
+                val sent = Repo.send(NewMessage(id = UUID.randomUUID().toString(), conversationId = conv, senderId = me, kind = "voice", mediaPath = path,
+                    mediaMeta = buildJsonObject { put("duration_ms", durationMs); putJsonArray("wave") { wave.forEach { add(it) } } }))
+                _messages.update { (it.filterNot { x -> x.id == sent.id } + sent).sortedBy { x -> x.createdAt } }
+                if (Prefs.autoTranscribe) transcribe(sent.id, quiet = true)
+            }.onFailure { _toast.value = "Sesli mesaj gönderilemedi" }
+        }
+    }
+
+    fun transcribe(id: String, quiet: Boolean = false) {
+        viewModelScope.launch {
+            Repo.ai("transcribe", mapOf("message_id" to id))
+                .onSuccess { t -> _messages.update { list -> list.map { if (it.id == id) it.copy(transcript = t) else it } } }
+                .onFailure { if (!quiet) _toast.value = "Yazıya çevrilemedi: ${it.message ?: ""}" }
+        }
+    }
+
+    fun askAssistant(prompt: String) {
+        viewModelScope.launch {
+            _busy.value = "Peyk Asistan düşünüyor…"
+            Repo.ai("assistant", mapOf("conversation_id" to conv, "prompt" to prompt))
+                .onFailure { _toast.value = "Asistan cevap veremedi: ${it.message ?: ""}" }
+            _busy.value = null
+        }
+    }
+
+    fun createPoll(question: String, options: List<String>) {
+        viewModelScope.launch {
+            runCatching { Repo.createPoll(conv, question, options) }
+                .onSuccess { m -> _messages.update { (it.filterNot { x -> x.id == m.id } + m).sortedBy { x -> x.createdAt } }; loadPolls(listOf(m)) }
+                .onFailure { _toast.value = "Anket oluşturulamadı" }
+        }
+    }
+
+    fun vote(msgId: String, optionId: String) {
+        _votes.update { map ->
+            val list = (map[msgId] ?: emptyList()).filterNot { it.userId == me } + PollVote(msgId, optionId, me)
+            map + (msgId to list)
+        }
+        viewModelScope.launch { runCatching { Repo.vote(msgId, optionId) } }
+    }
+
+    fun deleteForEveryone(id: String) {
+        _messages.update { list -> list.filterNot { it.id == id } }
+        viewModelScope.launch { runCatching { Repo.deleteForEveryone(id) }.onFailure { _toast.value = "Silinemedi" } }
+    }
+
+    fun deleteForMe(id: String) { Prefs.hideForMe(id) }
+
+    fun edit(id: String, body: String) {
+        _messages.update { list -> list.map { if (it.id == id) it.copy(body = body, editedAt = OffsetDateTime.now().toString()) else it } }
+        viewModelScope.launch { runCatching { Repo.editMessage(id, body) } }
+    }
+
+    fun pin(m: Message) {
+        _messages.update { list -> list.map { if (it.id == m.id) it.copy(pinned = !m.pinned) else it } }
+        viewModelScope.launch { runCatching { Repo.setPinned(m.id, !m.pinned) }.onFailure { _toast.value = "Sadece kendi mesajını sabitleyebilirsin" } }
+    }
+
+    fun save(m: Message, senderName: String?) {
+        viewModelScope.launch { runCatching { Repo.save(m, senderName) }.onSuccess { _toast.value = "Kaydedilenlere eklendi" } }
+    }
+
+    fun remind(ctx: Context, m: Message, at: Long, senderName: String?) {
+        val text = "${senderName ?: ""}: ${m.body ?: m.transcript ?: when (m.kind) { "voice" -> "Sesli mesaj"; "image" -> "Fotoğraf"; else -> "Mesaj" }}".trim(':', ' ')
+        Notifier.scheduleReminder(ctx, Reminder(UUID.randomUUID().toString(), conv, text, at))
+        _toast.value = "Hatırlatma kuruldu"
+    }
+
+    fun schedule(text: String, at: OffsetDateTime) {
+        viewModelScope.launch {
+            runCatching { Repo.schedule(conv, text.trim(), at) }
+                .onSuccess { _toast.value = "Zamanlandı: ${com.erkam.peyk.ui.common.dayLabel(at)} ${com.erkam.peyk.ui.common.clock(at)}" }
+                .onFailure { _toast.value = "Zamanlanamadı" }
+        }
+    }
+
+    fun startCall(video: Boolean) = CallManager.start(conv, video, _info.value.title)
+
+    fun setSecret(on: Boolean) {
+        _info.update { it.copy(secretMode = on) }
+        viewModelScope.launch { runCatching { Repo.setSecretMode(conv, on) }.onFailure { _toast.value = "Değiştirilemedi" } }
+    }
+
+    fun rename(title: String) {
+        _info.update { it.copy(title = title) }
+        viewModelScope.launch { runCatching { Repo.renameGroup(conv, title) } }
+    }
+
+    fun toggleMute() {
+        val muted = _info.value.mutedUntil?.let { runCatching { OffsetDateTime.parse(it).isAfter(OffsetDateTime.now()) }.getOrNull() } == true
+        val until = if (muted) null else OffsetDateTime.now().plusYears(1).toString()
+        _info.update { it.copy(mutedUntil = until) }
+        viewModelScope.launch { runCatching { Repo.setMuted(conv, until) } }
+    }
+
+    fun addMembers(ids: List<String>) {
+        viewModelScope.launch {
+            runCatching { Repo.addMembers(conv, ids); _members.value = Repo.members(conv) }
+                .onFailure { _toast.value = "Sadece yöneticiler kişi ekleyebilir" }
+        }
+    }
+
+    fun leave(done: () -> Unit) {
+        viewModelScope.launch { runCatching { Repo.leave(conv) }; done() }
+    }
+
+    fun clearToast() { _toast.value = null }
+
+    override fun onCleared() {
+        if (PeykApp.openConversation == conv) PeykApp.openConversation = null
+        flushPending()
+        val ch = channel
+        if (ch != null) PeykApp.appScope.launch { runCatching { ch.unsubscribe() } }
+    }
+
+    class Factory(private val conv: String) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = ChatViewModel(conv) as T
+    }
+}

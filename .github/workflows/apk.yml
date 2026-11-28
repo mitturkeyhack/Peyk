@@ -1,0 +1,58 @@
+name: Peyk APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apk
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: İmza anahtarını aç
+        env:
+          PASS: ${{ secrets.PEYK_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$PASS" ]; then
+            echo "::error::GitHub'da PEYK_KEYSTORE_PASSWORD gizli anahtarı eklenmemiş (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          openssl enc -d -aes-256-cbc -pbkdf2 -in signing/peyk-release.jks.enc -out "$RUNNER_TEMP/peyk.jks" -pass pass:"$PASS"
+          echo "PEYK_KEYSTORE=$RUNNER_TEMP/peyk.jks" >> "$GITHUB_ENV"
+
+      - name: APK derle
+        env:
+          PEYK_KEYSTORE_PASSWORD: ${{ secrets.PEYK_KEYSTORE_PASSWORD }}
+          PEYK_VERSION_CODE: ${{ github.run_number }}
+          PEYK_VERSION_NAME: 1.0.${{ github.run_number }}
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace
+          mv app/build/outputs/apk/release/app-release.apk "Peyk-1.0.${{ github.run_number }}.apk"
+
+      - name: Sürüm yayınla
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Peyk 1.0.${{ github.run_number }}
+          body: "Peyk Android sürümü. APK dosyasını indirip telefona kur."
+          files: Peyk-1.0.${{ github.run_number }}.apk
+          make_latest: true
