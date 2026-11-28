@@ -29,6 +29,7 @@ class PeykApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        CrashReporter.install(this)
         Prefs.init(this)
         createChannels()
         Backend.client // erken başlat

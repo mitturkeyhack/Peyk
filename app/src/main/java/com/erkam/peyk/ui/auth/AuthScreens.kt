@@ -35,6 +35,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -210,9 +211,8 @@ fun SetupProfileScreen(onDone: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var loaded by remember { mutableStateOf(false) }
 
-    if (!loaded) {
-        loaded = true
-        scope.launch {
+    LaunchedEffect(Unit) {
+        run {
             Repo.me()?.let { me ->
                 name = me.displayName
                 avatarPath = me.avatarPath
