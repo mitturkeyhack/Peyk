@@ -166,7 +166,7 @@ enum class Tab { Chats, Calls, Groups, Profile }
 @Composable
 fun HomeScreen(nav: Nav, startTab: Tab = Tab.Chats) {
     val p = LocalPeyk.current
-    var tab by remember { mutableStateOf(startTab) }
+    var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(startTab) }
     val vm: InboxViewModel = viewModel()
     val profiles by Repo.profiles.collectAsState()
     val me = Backend.myId?.let { profiles[it] }
@@ -258,7 +258,6 @@ fun ChatsTab(nav: Nav, vm: InboxViewModel, groupsOnly: Boolean) {
             item {
                 Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(if (groupsOnly) "Gruplar" else "Peyk", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-1.2).sp, color = p.text)
-                    if (!groupsOnly) Box(Modifier.padding(start = 6.dp, top = 10.dp).size(8.dp).clip(CircleShape).background(p.gold))
                     Spacer(Modifier.weight(1f))
                     if (groupsOnly) SquareButton(Icons.Rounded.GroupAdd, "Yeni grup", { nav.newGroup() })
                     else {
