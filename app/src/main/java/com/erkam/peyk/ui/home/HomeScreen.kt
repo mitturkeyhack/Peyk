@@ -74,6 +74,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -202,7 +204,9 @@ fun PillNav(selected: Tab, me: Profile?, onSelect: (Tab) -> Unit, modifier: Modi
         val active = selected == Tab.Profile
         Row(
             Modifier.height(52.dp).clip(RoundedCornerShape(26.dp)).background(if (active) p.primary else Color.Transparent)
-                .clickable { onSelect(Tab.Profile) }.padding(start = 8.dp, end = if (active) 16.dp else 8.dp),
+                .clickable { onSelect(Tab.Profile) }
+                .semantics(mergeDescendants = true) { contentDescription = "Profil" }
+                .padding(start = 8.dp, end = if (active) 16.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Avatar(me?.name ?: "Sen", Backend.myId ?: "me", me?.avatarPath, size = 36.dp, goldRing = !active)

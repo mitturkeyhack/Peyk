@@ -53,6 +53,14 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:assembleRelease --no-daemon --stacktrace
           mv app/build/outputs/apk/release/app-release.apk "Peyk-1.0.${{ github.run_number }}.apk"
+          PEYK_TEST_ABI=1 ./gradlew :app:assembleRelease --no-daemon
+          mv app/build/outputs/apk/release/app-release.apk app-test.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-apk
+          path: app-test.apk
+          retention-days: 3
 
       - name: Sürüm yayınla
         uses: softprops/action-gh-release@v2
@@ -62,3 +70,39 @@ jobs:
           body: "Peyk Android sürümü. APK dosyasını indirip telefona kur."
           files: Peyk-1.0.${{ github.run_number }}.apk
           make_latest: true
+
+  test:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-apk
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Emülatörde dene
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          TEST_SEED: ${{ secrets.PEYK_KEYSTORE_PASSWORD }}
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash ci/emu-test.sh
+      - name: Sonuçları yükle
+        if: always()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: emulator-test
+          name: Emülatör testi (otomatik)
+          body: "Son derlemenin emülatör ekran görüntüleri. Kurulacak sürüm değildir."
+          prerelease: true
+          make_latest: false
+          files: ci-out/*

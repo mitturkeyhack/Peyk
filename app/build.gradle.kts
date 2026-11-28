@@ -31,7 +31,10 @@ android {
         versionCode = (System.getenv("PEYK_VERSION_CODE") ?: "1").toInt()
         versionName = System.getenv("PEYK_VERSION_NAME") ?: "1.0.0"
 
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            if (System.getenv("PEYK_TEST_ABI") != null) abiFilters += "x86_64"
+        }
 
         buildConfigField("String", "SUPABASE_URL", "\"${prop("SUPABASE_URL", "https://dhkhlptixkbyennclhji.supabase.co")}\"")
         buildConfigField("String", "SUPABASE_KEY", "\"${prop("SUPABASE_KEY", "sb_publishable_TSKGByByQcjLoa5F7FseeQ_bMDGErae")}\"")
