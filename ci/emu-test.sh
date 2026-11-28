@@ -26,7 +26,7 @@ if [ -n "${TEST_SEED:-}" ]; then
     ui tap "Mesaj yaz"; adb shell input text "Emulator%stesti"; ui tap "Gönder"; shot 04-geri-al 1
     shot 05-gonderildi 7
     ui long "Emulator testi"; shot 06-mesaj-islemleri 3
-    adb shell input keyevent 4; sleep 2; adb shell input keyevent 4; shot 07-geri-donus 3
+    adb shell input keyevent 4; sleep 2; ui tap "Geri"; shot 07-geri-donus 3
     ui tap "Aramalar"; shot 08-aramalar 4
     ui tap "Profil"; shot 09-profil 4
     ui tap "Hesap ve gizlilik"; shot 10-okundu 4
