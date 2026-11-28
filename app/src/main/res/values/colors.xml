@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="peyk_bg">#F5F6FA</color>
-    <color name="peyk_icon_bg">#2D5BE3</color>
+    <color name="peyk_icon_bg">#FFFFFF</color>
 </resources>

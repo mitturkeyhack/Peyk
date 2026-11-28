@@ -41,6 +41,10 @@ if [ -n "${TEST_SEED:-}" ]; then
     echo "Test hesabıyla giriş yapılamadı: $RESP" >> $OUT/uyarilar.txt
   fi
 fi
+# Simge: ana ekran ve uygulama çekmecesi
+adb shell input keyevent 3; sleep 2
+adb shell input swipe 360 1400 360 300 300; shot 13-simge 3
+adb shell input keyevent 3
 adb logcat -d -b crash > $OUT/cokme.txt
 adb logcat -d '*:E' | grep -iE "peyk|AndroidRuntime|FATAL" | tail -200 > $OUT/hatalar.txt
 for f in $OUT/*.txt; do [ -s "$f" ] || echo "(boş)" > "$f"; done
