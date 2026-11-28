@@ -158,8 +158,10 @@ object Repo {
     }
 
     // ---------- Sohbetler ----------
+    val convCache = ConcurrentHashMap<String, ConversationRow>()
+
     suspend fun conversations(): List<ConversationRow> =
-        db.rpc("my_conversations").decodeList<ConversationRow>()
+        db.rpc("my_conversations").decodeList<ConversationRow>().also { list -> list.forEach { convCache[it.id] = it } }
 
     suspend fun openDirect(other: String): String =
         db.rpc("open_direct", buildJsonObject { put("other", other) }).data.trim('"')

@@ -90,6 +90,9 @@ class ChatViewModel(val conv: String) : ViewModel() {
     val me get() = Backend.myId ?: ""
 
     init {
+        Repo.convCache[conv]?.let { c ->
+            _info.value = ChatInfo(kind = c.kind, title = c.displayTitle, avatarPath = c.avatarPath, secretMode = c.secretMode, otherId = c.otherUser, mutedUntil = c.mutedUntil)
+        }
         PeykApp.openConversation = conv
         viewModelScope.launch { load() }
         viewModelScope.launch { subscribe() }

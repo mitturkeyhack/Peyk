@@ -230,7 +230,8 @@ fun ChatScreen(conv: String, nav: Nav) {
             }
             Row(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable { showInfo = true }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 val other = info.otherId?.let { profiles[it] }
-                Avatar(info.title.ifBlank { "?" }, info.otherId ?: conv, info.avatarPath, size = 42.dp, online = other?.isOnline == true)
+                if (info.title.isBlank()) Box(Modifier.size(42.dp).clip(CircleShape).background(p.surface2))
+                else Avatar(info.title, info.otherId ?: conv, info.avatarPath, size = 42.dp, online = other?.isOnline == true)
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
