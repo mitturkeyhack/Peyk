@@ -434,34 +434,8 @@ object Repo {
         obj["text"]?.jsonPrimitive?.content ?: ""
     }
 
-    // ---------- "Senin için" ----------
-    private val digestCache = ConcurrentHashMap<String, DigestRow>()
-    private val _digests = MutableStateFlow<Map<String, DigestRow>>(emptyMap())
-    val digests: StateFlow<Map<String, DigestRow>> = _digests.asStateFlow()
-
-    /** Sunucuda hazır duran özetleri çeker (yapay zekâ çağırmaz, hızlıdır). */
-    suspend fun loadDigests() {
-        val me = Backend.myId ?: return
-        runCatching {
-            db.from("digests").select { filter { eq("user_id", me) } }.decodeList<DigestRow>()
-        }.onSuccess { list ->
-            list.forEach { digestCache[it.conversationId] = it }
-            _digests.value = digestCache.toMap()
-        }
-    }
-
-    /** Özeti üretir ya da sunucudaki hazırını döndürür. since verilirse o andan sonrası özetlenir. */
-    suspend fun digest(conv: String, since: String? = null): Result<Digest> =
-        ai("digest", buildMap { put("conversation_id", conv); if (since != null) put("since", since) }).mapCatching { t ->
-            Backend.json.decodeFromString(Digest.serializer(), t)
-        }.onSuccess { d ->
-            val c = convCache[conv]
-            digestCache[conv] = DigestRow(conv, c?.lastMessageAt ?: OffsetDateTime.now().toString(), d.count, d)
-            _digests.value = digestCache.toMap()
-        }
-
     fun clearLocal() {
-        convCache.clear(); digestCache.clear(); _digests.value = emptyMap(); _profiles.value = emptyMap()
+        convCache.clear(); _profiles.value = emptyMap()
         LocalCache.clearAll()
     }
 

@@ -22,9 +22,7 @@ if [ -n "${TEST_SEED:-}" ]; then
   if [ -n "$AT" ]; then
     adb shell am start -a android.intent.action.VIEW -d "'peyk://login#access_token=$AT&refresh_token=$RT&expires_in=3600&token_type=bearer&type=magiclink'" $PKG
     shot 02-sohbetler 10
-    ui tap "Test Veli"; shot 03-sohbet 4
-    # "Senin için" kartı (okunmamış mesaj çoksa çıkar)
-    if python3 ci/ui.py has "Senin için" >/dev/null; then shot 03b-senin-icin 8; ui tap "Tamam, okudum"; sleep 2; fi
+    ui tap "Test Veli"; shot 03-sohbet 6
     ui tap "Mesaj yaz"; adb shell input text "Emulator%stesti"; ui tap "Gönder"; shot 04-geri-al 1
     shot 05-gonderildi 7
     ui long "Emulator testi"; shot 06-mesaj-islemleri 3

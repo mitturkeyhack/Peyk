@@ -10,7 +10,6 @@ import com.erkam.peyk.Prefs
 import com.erkam.peyk.Reminder
 import com.erkam.peyk.call.CallManager
 import com.erkam.peyk.data.Backend
-import com.erkam.peyk.data.Digest
 import com.erkam.peyk.data.MemberRead
 import com.erkam.peyk.data.MemberWithProfile
 import com.erkam.peyk.data.Message
@@ -88,16 +87,6 @@ class ChatViewModel(val conv: String) : ViewModel() {
     val loading: StateFlow<Boolean> = _loading.asStateFlow()
     private var endReached = false
 
-    /** "Senin için" kartı: null = gösterme */
-    sealed interface ForYou {
-        data class Loading(val unread: Int) : ForYou
-        data class Ready(val digest: Digest, val since: String?) : ForYou
-    }
-    private val _forYou = MutableStateFlow<ForYou?>(null)
-    val forYou: StateFlow<ForYou?> = _forYou.asStateFlow()
-    /** Açılıştaki okunmamışların başlangıcı ("Tüm mesajları gör" buraya kaydırır) */
-    var firstUnreadAt: String? = null
-        private set
 
     private var channel: RealtimeChannel? = null
     private val timers = mutableMapOf<String, Job>()
@@ -115,8 +104,6 @@ class ChatViewModel(val conv: String) : ViewModel() {
             val cached = Repo.cachedMessages(conv)
             if (cached.isNotEmpty()) { _messages.value = cached; _loading.value = false }
         }
-        val unread = Repo.convCache[conv]?.unread ?: 0
-        if (unread >= com.erkam.peyk.ui.home.DIGEST_MIN_UNREAD && Repo.convCache[conv]?.secretMode != true) _forYou.value = ForYou.Loading(unread)
         PeykApp.openConversation = conv
         viewModelScope.launch { load() }
         viewModelScope.launch { subscribe() }
@@ -142,13 +129,9 @@ class ChatViewModel(val conv: String) : ViewModel() {
                 list + arrived
             }
             endReached = list.size < 60
-        }.onFailure { if (_messages.value.isEmpty()) _toast.value = "Sohbet yüklenemedi, internetini kontrol et" }
+        }.onFailure { if (_messages.value.isEmpty()) _toast.value = "Sohbet yüklenemedi" }
         _loading.value = false
         reads.await()
-        // Okunmamışların başlangıcı: benim son okuma zamanım
-        val since = _reads.value[me]?.toString()
-        firstUnreadAt = since
-        if (_forYou.value != null) launch { loadForYou(since) }
         if (msgs.isSuccess) Repo.markRead(conv)
         meta.await()
         runCatching { loadPolls(_messages.value) }
@@ -171,14 +154,6 @@ class ChatViewModel(val conv: String) : ViewModel() {
             mutedUntil = Repo.convCache[conv]?.mutedUntil ?: _info.value.mutedUntil,
         )
     }
-
-    private suspend fun loadForYou(since: String?) {
-        Repo.digest(conv, since)
-            .onSuccess { d -> _forYou.value = if (d.count == 0) null else ForYou.Ready(d, since) }
-            .onFailure { _forYou.value = null }
-    }
-
-    fun dismissForYou() { _forYou.value = null }
 
     /** Arka plandan dönünce / internet gelince: kaçan mesajları tamamla */
     private suspend fun catchUp() {
