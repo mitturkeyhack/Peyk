@@ -88,20 +88,38 @@ class MainActivity : ComponentActivity() {
 private fun Root(pendingIntent: MutableStateFlow<Intent?>) {
     val p = LocalPeyk.current
     val status by Backend.client.auth.sessionStatus.collectAsState()
-    var profileReady by remember { mutableStateOf<Boolean?>(null) }
+    // Daha önce profil kurulduysa internet beklemeden doğrudan uygulamayı aç
+    var profileReady by remember { mutableStateOf<Boolean?>(Backend.myId?.let { if (Prefs.profileReady(it)) true else null }) }
 
     when (status) {
         is SessionStatus.Initializing -> Splash()
         is SessionStatus.NotAuthenticated -> { profileReady = null; LoginScreen() }
-        is SessionStatus.RefreshFailure -> if (Backend.myId != null) Main(pendingIntent, profileReady) { profileReady = it } else LoginScreen()
+        is SessionStatus.RefreshFailure -> if (Backend.myId != null) Main(pendingIntent, profileReady ?: Backend.myId?.let { Prefs.profileReady(it) }?.takeIf { it }) {
+            profileReady = it; Backend.myId?.let { uid -> Prefs.setProfileReady(uid, it) }
+        } else LoginScreen()
         is SessionStatus.Authenticated -> {
+            val setReady: (Boolean) -> Unit = { r -> profileReady = r; Backend.myId?.let { Prefs.setProfileReady(it, r) } }
             LaunchedEffect(Backend.myId) {
-                val me = Repo.me()
-                profileReady = me?.username != null
+                val uid = Backend.myId
+                if (uid != null && Prefs.profileReady(uid)) profileReady = true
                 CallWatcher.start()
                 Push.refreshToken()
+                // Profil bilgisini arka planda doğrula; internet yoksa önceki durumu koru
+                var tries = 0
+                while (true) {
+                    val r = Repo.meResult()
+                    if (r.isSuccess) {
+                        val ready = r.getOrNull()?.username != null
+                        profileReady = ready
+                        if (uid != null) Prefs.setProfileReady(uid, ready)
+                        break
+                    }
+                    if (profileReady == true) break
+                    tries++
+                    kotlinx.coroutines.delay(minOf(8000L, 1000L * tries))
+                }
             }
-            Main(pendingIntent, profileReady) { profileReady = it }
+            Main(pendingIntent, profileReady, setReady)
         }
     }
 }

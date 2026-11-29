@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.media.AudioAttributes
 import android.media.RingtoneManager
+import android.net.ConnectivityManager
+import android.net.Network
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -19,7 +21,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
@@ -33,10 +37,21 @@ class PeykApp : Application() {
         Prefs.init(this)
         createChannels()
         Backend.client // erken başlat
+        // İnternet geri gelince ekranlar kaçırdıklarını tamamlasın
+        runCatching {
+            getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                private var lost = false
+                override fun onLost(network: Network) { lost = true }
+                override fun onAvailable(network: Network) { if (lost) { lost = false; requestResync() } }
+            })
+        }
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             private var job: Job? = null
+            private var started = false
             override fun onStart(owner: LifecycleOwner) {
                 foreground = true
+                if (started) requestResync() // arka plandan dönüş
+                started = true
                 job = appScope.launch {
                     while (isActive) {
                         if (Backend.myId != null) Repo.touchLastSeen()
@@ -77,6 +92,10 @@ class PeykApp : Application() {
         val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         @Volatile var foreground = false
         @Volatile var openConversation: String? = null
+        private val _resync = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+        /** Uygulama öne gelince ya da internet geri gelince tetiklenir */
+        val resync: SharedFlow<Unit> = _resync
+        fun requestResync() { _resync.tryEmit(Unit) }
         const val CH_MESSAGES = "peyk_mesaj"
         const val CH_SILENT = "peyk_sessiz"
         const val CH_CALLS = "peyk_arama"
@@ -98,6 +117,10 @@ object Prefs {
         _theme.value = sp.getString("theme", "system") ?: "system"
         _hidden.value = sp.getStringSet("hidden", emptySet()) ?: emptySet()
     }
+
+    /** Profil kurulumu bitti mi? (açılışta internet beklememek için hatırlanır) */
+    fun profileReady(uid: String): Boolean = sp.getBoolean("ready_$uid", false)
+    fun setProfileReady(uid: String, ready: Boolean) { sp.edit().putBoolean("ready_$uid", ready).apply() }
 
     fun setTheme(m: String) { _theme.value = m; sp.edit().putString("theme", m).apply() }
 

@@ -1,4 +1,4 @@
-// Peyk Asistan: özet, soru-cevap, sohbette @asistan, sesli mesajı yazıya çevirme, arama notu
+// Peyk Asistan: özet, "Senin için", soru-cevap, sohbette @asistan, sesli mesajı yazıya çevirme, arama notu
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { encodeBase64 } from "jsr:@std/encoding/base64";
 
@@ -12,13 +12,13 @@ const EVREN_URL = Deno.env.get("EVREN_BASE_URL") ?? "https://evren-llmapi.ssyz.o
 const EVREN_MODEL = Deno.env.get("EVREN_MODEL") ?? "gemma-4-31b";
 
 /** Yazılı işler: EVREN varsa EVREN, yoksa Gemini */
-async function chat(prompt: string, system: string): Promise<string> {
+async function chat(prompt: string, system: string, temperature = 0.4): Promise<string> {
   if (EVREN) {
     const r = await fetch(`${EVREN_URL}/chat/completions`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${EVREN}` },
       body: JSON.stringify({
-        model: EVREN_MODEL, temperature: 0.4, max_tokens: 2048, thinking: false,
+        model: EVREN_MODEL, temperature, max_tokens: 2048, thinking: false,
         messages: [{ role: "system", content: system }, { role: "user", content: prompt }],
       }),
     });
@@ -98,6 +98,68 @@ Deno.serve(async (req) => {
       const nm = await names([...new Set(msgs.map((m) => m.sender_id).filter(Boolean))] as string[]);
       const text = await chat(`Aşağıdaki grup mesajlarını, okumayan biri için en fazla 3 kısa cümleyle özetle. Alınan kararları, saatleri ve kimin ne yapacağını öne çıkar.\n\n${transcript(msgs, nm)}`, SYSTEM);
       return json({ text });
+    }
+
+    if (action === "digest") {
+      // "Senin için": okunmamış mesajlardan bu kişiye sorulanı, kararı ve ondan bekleneni çıkarır.
+      const conv = body.conversation_id;
+      let since = body.since as string | undefined;
+      if (!since) {
+        const { data: r } = await user.from("member_reads").select("last_read_at").eq("conversation_id", conv).eq("user_id", me).maybeSingle();
+        since = r?.last_read_at ?? "1970-01-01";
+      }
+      const { data: msgs, error } = await user.from("messages").select("id, sender_id, kind, body, transcript, mentions, created_at")
+        .eq("conversation_id", conv).gt("created_at", since).or(`sender_id.is.null,sender_id.neq.${me}`).order("created_at", { ascending: true }).limit(200);
+      if (error) return json({ error: "Sohbete erişim yok" }, 403);
+      const empty = { sorulan: [], karar: [], beklenen: [], ozet: "", count: 0 };
+      if (!msgs?.length) return json({ text: JSON.stringify(empty) });
+      const upto = msgs[msgs.length - 1].created_at;
+      const { data: cached } = await admin.from("digests").select("upto, unread, data").eq("user_id", me).eq("conversation_id", conv).maybeSingle();
+      if (cached && new Date(cached.upto).getTime() === new Date(upto).getTime() && cached.unread === msgs.length) {
+        return json({ text: JSON.stringify(cached.data) });
+      }
+      const nm = await names([...new Set([me, ...msgs.map((m) => m.sender_id).filter(Boolean)])] as string[]);
+      const { data: myProf } = await admin.from("profiles").select("display_name, username").eq("id", me).maybeSingle();
+      const myName = myProf?.display_name || nm[me] || "Kullanıcı";
+      const lines = msgs.map((m, i) => {
+        const who = m.sender_id ? nm[m.sender_id] ?? "Biri" : "Peyk Asistan";
+        const txt = m.kind === "text" || m.kind === "assistant" ? m.body
+          : m.kind === "voice" ? `[sesli mesaj] ${m.transcript ?? ""}`
+          : m.kind === "poll" ? `[anket] ${m.body}` : `[${m.kind}]`;
+        const tag = (m.mentions ?? []).includes(me) ? " (seni etiketledi)" : "";
+        return `[${i}] ${who}${tag}: ${txt ?? ""}`;
+      }).join("\n");
+      const prompt = `Okuyan kişi: ${myName}${myProf?.username ? ` (@${myProf.username})` : ""}. Aşağıda onun henüz okumadığı ${msgs.length} mesaj var.
+Görevin: sadece ${myName} için önemli olanları çıkarmak. Sohbetin genel gürültüsünü atla.
+- "sorulan": doğrudan ${myName}'a sorulan ve cevap bekleyen sorular (en fazla 2). Birebir sohbette karşı tarafın soruları ona sorulmuş sayılır.
+- "karar": grupta kesinleşen plan/karar (saat, yer, tarih) (en fazla 2, kısa cümle).
+- "beklenen": ${myName}'dan yapması istenen iş (en fazla 2, kimin istediğini parantezle yaz).
+- "ozet": hiçbiri yoksa sohbeti tek kısa cümleyle özetle; varsa boş bırak.
+Uydurma; mesajlarda yoksa listeyi boş bırak.
+SADECE şu biçimde geçerli JSON döndür, başka hiçbir şey yazma:
+{"sorulan":[{"no":3,"kim":"Ad","metin":"soru"}],"karar":["..."],"beklenen":["..."],"ozet":""}
+
+Mesajlar:
+${lines}`;
+      const raw = await chat(prompt, "Sen bir mesaj özetleme aracısın. Türkçe yaz. Sadece istenen JSON'u döndür.", 0.2);
+      let parsed: any = {};
+      try {
+        const t = raw.replace(/```json|```/g, "");
+        parsed = JSON.parse(t.slice(t.indexOf("{"), t.lastIndexOf("}") + 1));
+      } catch { parsed = { ozet: raw.slice(0, 200) }; }
+      const arr = (x: unknown) => (Array.isArray(x) ? x : []);
+      const data = {
+        sorulan: arr(parsed.sorulan).slice(0, 2).map((q: any) => ({
+          kim: String(q?.kim ?? ""), metin: String(q?.metin ?? ""),
+          mid: typeof q?.no === "number" && msgs[q.no] ? msgs[q.no].id : null,
+        })).filter((q: any) => q.metin),
+        karar: arr(parsed.karar).slice(0, 2).map(String).filter(Boolean),
+        beklenen: arr(parsed.beklenen).slice(0, 2).map(String).filter(Boolean),
+        ozet: String(parsed.ozet ?? ""),
+        count: msgs.length,
+      };
+      await admin.from("digests").upsert({ user_id: me, conversation_id: conv, upto, unread: msgs.length, data, created_at: new Date().toISOString() });
+      return json({ text: JSON.stringify(data) });
     }
 
     if (action === "assistant") {

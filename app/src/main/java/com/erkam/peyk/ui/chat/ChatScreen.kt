@@ -94,6 +94,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.semantics.contentDescription
@@ -174,6 +175,7 @@ fun ChatScreen(conv: String, nav: Nav) {
     val typing by vm.typing.collectAsState()
     val busy by vm.busy.collectAsState()
     val toastMsg by vm.toast.collectAsState()
+    val forYou by vm.forYou.collectAsState()
     val hidden by Prefs.hidden.collectAsState()
     val profiles by Repo.profiles.collectAsState()
     val me = vm.me
@@ -277,8 +279,10 @@ fun ChatScreen(conv: String, nav: Nav) {
         // ---- Mesajlar ----
         Box(Modifier.weight(1f)) {
             val rows = remember(visible, pending) { buildRows(visible, pending.map { it.msg.id }) }
+            val card = forYou
             LazyColumn(
-                state = listState, reverseLayout = true, modifier = Modifier.fillMaxSize(),
+                state = listState, reverseLayout = true,
+                modifier = Modifier.fillMaxSize().then(if (card != null) Modifier.alpha(0.45f).blur(0.6.dp) else Modifier),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -324,6 +328,32 @@ fun ChatScreen(conv: String, nav: Nav) {
                         }
                     }
                 }
+            }
+            if (card != null) {
+                // Arkadaki mesajlara dokunulmasın; kart öne çıksın
+                Box(Modifier.fillMaxSize().clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null
+                ) { })
+                Box(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(90.dp)
+                        .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(p.chatBg.copy(alpha = 0f), p.chatBg)))
+                )
+                ForYouCard(
+                    state = card,
+                    onReply = { q ->
+                        vm.dismissForYou()
+                        q.mid?.let { id -> visible.firstOrNull { it.id == id } }?.let { replyTo = it }
+                    },
+                    onDone = { vm.dismissForYou() },
+                    onSeeAll = {
+                        vm.dismissForYou()
+                        val since = vm.firstUnreadAt
+                        val rev = rows.reversed()
+                        val idx = if (since == null) -1 else rev.indexOfLast { it is Row_.Msg && (it.m.createdAt ?: "") > since && it.m.senderId != me }
+                        if (idx >= 0) scope.launch { listState.scrollToItem(pending.size + idx) }
+                    },
+                    modifier = Modifier.align(Alignment.TopCenter).padding(12.dp)
+                )
             }
             if (busy != null) {
                 Row(

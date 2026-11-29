@@ -163,7 +163,7 @@ fun ProfileTab(nav: Nav) {
         item {
             Card {
                 SettingRow(Icons.Rounded.Logout, p.surface2, p.muted, "Çıkış yap", titleColor = p.danger, onClick = {
-                    scope.launch { CallWatcher.stop(); runCatching { Backend.client.auth.signOut() } }
+                    scope.launch { CallWatcher.stop(); runCatching { Backend.client.auth.signOut() }; com.erkam.peyk.data.Repo.clearLocal() }
                 }, trailing = {})
             }
         }

@@ -10,6 +10,7 @@ import com.erkam.peyk.Prefs
 import com.erkam.peyk.Reminder
 import com.erkam.peyk.call.CallManager
 import com.erkam.peyk.data.Backend
+import com.erkam.peyk.data.Digest
 import com.erkam.peyk.data.MemberRead
 import com.erkam.peyk.data.MemberWithProfile
 import com.erkam.peyk.data.Message
@@ -30,6 +31,10 @@ import io.github.jan.supabase.realtime.channel
 import io.github.jan.supabase.realtime.decodeRecord
 import io.github.jan.supabase.realtime.postgresChangeFlow
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -57,6 +62,7 @@ data class ChatInfo(
     val mutedUntil: String? = null,
 ) { val isGroup get() = kind == "group" }
 
+@OptIn(kotlinx.coroutines.FlowPreview::class)
 class ChatViewModel(val conv: String) : ViewModel() {
     private val _info = MutableStateFlow(ChatInfo())
     val info: StateFlow<ChatInfo> = _info.asStateFlow()
@@ -82,6 +88,17 @@ class ChatViewModel(val conv: String) : ViewModel() {
     val loading: StateFlow<Boolean> = _loading.asStateFlow()
     private var endReached = false
 
+    /** "Senin için" kartı: null = gösterme */
+    sealed interface ForYou {
+        data class Loading(val unread: Int) : ForYou
+        data class Ready(val digest: Digest, val since: String?) : ForYou
+    }
+    private val _forYou = MutableStateFlow<ForYou?>(null)
+    val forYou: StateFlow<ForYou?> = _forYou.asStateFlow()
+    /** Açılıştaki okunmamışların başlangıcı ("Tüm mesajları gör" buraya kaydırır) */
+    var firstUnreadAt: String? = null
+        private set
+
     private var channel: RealtimeChannel? = null
     private val timers = mutableMapOf<String, Job>()
     private var lastTypingSent = 0L
@@ -93,35 +110,85 @@ class ChatViewModel(val conv: String) : ViewModel() {
         Repo.convCache[conv]?.let { c ->
             _info.value = ChatInfo(kind = c.kind, title = c.displayTitle, avatarPath = c.avatarPath, secretMode = c.secretMode, otherId = c.otherUser, mutedUntil = c.mutedUntil)
         }
+        // Telefondaki son mesajları hemen göster (gizli sohbetler saklanmaz)
+        if (Repo.convCache[conv]?.secretMode != true) {
+            val cached = Repo.cachedMessages(conv)
+            if (cached.isNotEmpty()) { _messages.value = cached; _loading.value = false }
+        }
+        val unread = Repo.convCache[conv]?.unread ?: 0
+        if (unread >= com.erkam.peyk.ui.home.DIGEST_MIN_UNREAD && Repo.convCache[conv]?.secretMode != true) _forYou.value = ForYou.Loading(unread)
         PeykApp.openConversation = conv
         viewModelScope.launch { load() }
         viewModelScope.launch { subscribe() }
+        viewModelScope.launch { PeykApp.resync.collect { catchUp() } }
+        // Değişen mesajları (en son 60) telefona yaz
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            _messages.drop(1).debounce(800).collect { list ->
+                if (_info.value.secretMode) Repo.dropCachedMessages(conv) else Repo.cacheMessages(conv, list)
+            }
+        }
     }
 
-    private suspend fun load() {
-        runCatching {
-            val obj = Repo.conversationInfo(conv)
-            val kind = obj?.get("kind")?.jsonPrimitive?.content ?: "direct"
-            val members = Repo.members(conv)
-            _members.value = members
-            val other = members.firstOrNull { it.userId != me }
-            val mine = runCatching { Repo.conversations().firstOrNull { it.id == conv } }.getOrNull()
-            _info.value = ChatInfo(
-                kind = kind,
-                title = if (kind == "group") obj?.get("title")?.jsonPrimitive?.content ?: "Grup" else other?.profiles?.name ?: "Peyk kullanıcısı",
-                avatarPath = if (kind == "group") obj?.get("avatar_path")?.jsonPrimitive?.content?.takeIf { it != "null" } else other?.profiles?.avatarPath,
-                secretMode = obj?.get("secret_mode")?.jsonPrimitive?.content == "true",
-                otherId = if (kind == "direct") other?.userId else null,
-                mutedUntil = mine?.mutedUntil,
-            )
-            val list = Repo.messages(conv).reversed()
-            _messages.value = list
+    private suspend fun load() = coroutineScope {
+        // Üç iş aynı anda: bilgi + üyeler, mesajlar, okunma bilgisi
+        val meta = async { runCatching { loadMeta() } }
+        val reads = async { runCatching { refreshReads() } }
+        val msgs = runCatching { Repo.messages(conv).reversed() }
+        msgs.onSuccess { list ->
+            _messages.update { cur ->
+                val newest = list.lastOrNull()?.createdAt
+                // Sorgudan sonra canlı gelenleri kaybetme
+                val arrived = if (newest == null) emptyList() else cur.filter { it.createdAt != null && it.createdAt > newest && list.none { x -> x.id == it.id } }
+                list + arrived
+            }
             endReached = list.size < 60
-            loadPolls(list)
-            refreshReads()
-            Repo.markRead(conv)
-        }.onFailure { _toast.value = "Sohbet yüklenemedi" }
+        }.onFailure { if (_messages.value.isEmpty()) _toast.value = "Sohbet yüklenemedi, internetini kontrol et" }
         _loading.value = false
+        reads.await()
+        // Okunmamışların başlangıcı: benim son okuma zamanım
+        val since = _reads.value[me]?.toString()
+        firstUnreadAt = since
+        if (_forYou.value != null) launch { loadForYou(since) }
+        if (msgs.isSuccess) Repo.markRead(conv)
+        meta.await()
+        runCatching { loadPolls(_messages.value) }
+    }
+
+    private suspend fun loadMeta() = coroutineScope {
+        val objD = async { Repo.conversationInfo(conv) }
+        val membersD = async { Repo.members(conv) }
+        val obj = objD.await()
+        val members = membersD.await()
+        val kind = obj?.get("kind")?.jsonPrimitive?.content ?: _info.value.kind
+        _members.value = members
+        val other = members.firstOrNull { it.userId != me }
+        _info.value = ChatInfo(
+            kind = kind,
+            title = if (kind == "group") obj?.get("title")?.jsonPrimitive?.content ?: "Grup" else other?.profiles?.name ?: "Peyk kullanıcısı",
+            avatarPath = if (kind == "group") obj?.get("avatar_path")?.jsonPrimitive?.content?.takeIf { it != "null" } else other?.profiles?.avatarPath,
+            secretMode = obj?.get("secret_mode")?.jsonPrimitive?.content == "true",
+            otherId = if (kind == "direct") other?.userId else null,
+            mutedUntil = Repo.convCache[conv]?.mutedUntil ?: _info.value.mutedUntil,
+        )
+    }
+
+    private suspend fun loadForYou(since: String?) {
+        Repo.digest(conv, since)
+            .onSuccess { d -> _forYou.value = if (d.count == 0) null else ForYou.Ready(d, since) }
+            .onFailure { _forYou.value = null }
+    }
+
+    fun dismissForYou() { _forYou.value = null }
+
+    /** Arka plandan dönünce / internet gelince: kaçan mesajları tamamla */
+    private suspend fun catchUp() {
+        val newest = _messages.value.lastOrNull()?.createdAt
+        runCatching { if (newest == null) Repo.messages(conv).reversed() else Repo.messagesAfter(conv, newest) }
+            .onSuccess { fresh ->
+                if (fresh.isNotEmpty()) _messages.update { (it + fresh).distinctBy { m -> m.id }.sortedBy { m -> m.createdAt } }
+                refreshReads()
+                if (PeykApp.foreground && PeykApp.openConversation == conv) Repo.markRead(conv)
+            }
     }
 
     fun loadOlder() {

@@ -25,6 +25,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.add
+import kotlinx.serialization.builtins.ListSerializer
 import java.time.OffsetDateTime
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -63,11 +64,14 @@ object Repo {
         _profiles.value = _profiles.value + list.associateBy { it.id }
     }
 
-    suspend fun me(): Profile? {
-        val id = Backend.myId ?: return null
+    suspend fun me(): Profile? = meResult().getOrNull()
+
+    /** Başarısızlık (internet yok) ile "profil yok" ayrımı yapılabilsin diye Result döner. */
+    suspend fun meResult(): Result<Profile?> {
+        val id = Backend.myId ?: return Result.success(null)
         return runCatching {
-            db.from("profiles").select { filter { eq("id", id) } }.decodeSingle<Profile>()
-        }.getOrNull()?.also { cacheProfiles(listOf(it)) }
+            db.from("profiles").select { filter { eq("id", id) } }.decodeSingleOrNull<Profile>()
+        }.onSuccess { it?.let { p -> cacheProfiles(listOf(p)) } }
     }
 
     suspend fun profile(id: String): Profile? {
@@ -160,8 +164,22 @@ object Repo {
     // ---------- Sohbetler ----------
     val convCache = ConcurrentHashMap<String, ConversationRow>()
 
+    private val convListSer = ListSerializer(ConversationRow.serializer())
+    private fun inboxCacheName() = "inbox_${Backend.myId}.json"
+
     suspend fun conversations(): List<ConversationRow> =
-        db.rpc("my_conversations").decodeList<ConversationRow>().also { list -> list.forEach { convCache[it.id] = it } }
+        db.rpc("my_conversations").decodeList<ConversationRow>().also { list ->
+            list.forEach { convCache[it.id] = it }
+            LocalCache.write(inboxCacheName(), convListSer, list)
+        }
+
+    /** Son bilinen sohbet listesi (internet beklemeden göstermek için) */
+    fun cachedConversations(): List<ConversationRow> {
+        if (Backend.myId == null) return emptyList()
+        return (LocalCache.read(inboxCacheName(), convListSer) ?: emptyList()).also { list ->
+            list.forEach { convCache.putIfAbsent(it.id, it) }
+        }
+    }
 
     suspend fun openDirect(other: String): String =
         db.rpc("open_direct", buildJsonObject { put("other", other) }).data.trim('"')
@@ -229,6 +247,24 @@ object Repo {
     }.getOrDefault(emptyList())
 
     // ---------- Mesajlar ----------
+    private val msgListSer = ListSerializer(Message.serializer())
+    private fun msgCacheName(conv: String) = "msgs_${Backend.myId}_$conv.json"
+
+    fun cachedMessages(conv: String): List<Message> = LocalCache.read(msgCacheName(conv), msgListSer) ?: emptyList()
+
+    fun cacheMessages(conv: String, list: List<Message>) {
+        LocalCache.write(msgCacheName(conv), msgListSer, list.takeLast(60))
+    }
+
+    fun dropCachedMessages(conv: String) = LocalCache.remove(msgCacheName(conv))
+
+    suspend fun messagesAfter(conv: String, after: String): List<Message> =
+        db.from("messages").select {
+            filter { eq("conversation_id", conv); gt("created_at", after) }
+            order("created_at", Order.ASCENDING)
+            limit(200)
+        }.decodeList<Message>()
+
     suspend fun messages(conv: String, before: String? = null, limit: Long = 60): List<Message> =
         db.from("messages").select {
             filter {
@@ -396,6 +432,37 @@ object Repo {
         val obj = Backend.json.parseToJsonElement(res.bodyAsText()) as JsonObject
         obj["error"]?.jsonPrimitive?.content?.let { error(it) }
         obj["text"]?.jsonPrimitive?.content ?: ""
+    }
+
+    // ---------- "Senin için" ----------
+    private val digestCache = ConcurrentHashMap<String, DigestRow>()
+    private val _digests = MutableStateFlow<Map<String, DigestRow>>(emptyMap())
+    val digests: StateFlow<Map<String, DigestRow>> = _digests.asStateFlow()
+
+    /** Sunucuda hazır duran özetleri çeker (yapay zekâ çağırmaz, hızlıdır). */
+    suspend fun loadDigests() {
+        val me = Backend.myId ?: return
+        runCatching {
+            db.from("digests").select { filter { eq("user_id", me) } }.decodeList<DigestRow>()
+        }.onSuccess { list ->
+            list.forEach { digestCache[it.conversationId] = it }
+            _digests.value = digestCache.toMap()
+        }
+    }
+
+    /** Özeti üretir ya da sunucudaki hazırını döndürür. since verilirse o andan sonrası özetlenir. */
+    suspend fun digest(conv: String, since: String? = null): Result<Digest> =
+        ai("digest", buildMap { put("conversation_id", conv); if (since != null) put("since", since) }).mapCatching { t ->
+            Backend.json.decodeFromString(Digest.serializer(), t)
+        }.onSuccess { d ->
+            val c = convCache[conv]
+            digestCache[conv] = DigestRow(conv, c?.lastMessageAt ?: OffsetDateTime.now().toString(), d.count, d)
+            _digests.value = digestCache.toMap()
+        }
+
+    fun clearLocal() {
+        convCache.clear(); digestCache.clear(); _digests.value = emptyMap(); _profiles.value = emptyMap()
+        LocalCache.clearAll()
     }
 
     // ---------- Bildirim cihazı ----------

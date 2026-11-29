@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -92,6 +94,8 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.erkam.peyk.data.Backend
 import com.erkam.peyk.data.ConversationRow
+import com.erkam.peyk.data.Digest
+import com.erkam.peyk.data.DigestRow
 import com.erkam.peyk.data.Message
 import com.erkam.peyk.data.Profile
 import com.erkam.peyk.data.Repo
@@ -116,16 +120,27 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.time.OffsetDateTime
 
+/** "N yeni mesaj" + "Senin için" etiketi bu sayıdan itibaren gösterilir */
+const val DIGEST_MIN_UNREAD = 4
+
 class InboxViewModel : ViewModel() {
-    private val _list = MutableStateFlow<List<ConversationRow>>(emptyList())
+    // Önce telefondaki son listeyi göster: açılışta boş ekran/dönen çark olmasın
+    private val _list = MutableStateFlow(Repo.cachedConversations())
     val list = _list.asStateFlow()
-    private val _loading = MutableStateFlow(true)
+    private val _loading = MutableStateFlow(_list.value.isEmpty())
     val loading = _loading.asStateFlow()
+    private val _offline = MutableStateFlow(false)
+    val offline = _offline.asStateFlow()
     private var channel: RealtimeChannel? = null
     private var pending: Job? = null
+    private var refreshing: Job? = null
+    /** Bu oturumda özet istenen sohbetler (aynı okunmamış sayısı için tekrar istemeyelim) */
+    private val requested = mutableSetOf<String>()
+    private val digestSlots = kotlinx.coroutines.sync.Semaphore(2)
 
     init {
         refresh()
+        viewModelScope.launch { Repo.loadDigests(); requestDigests() }
         viewModelScope.launch {
             runCatching {
                 val ch = Backend.client.channel("peyk-inbox-${Backend.myId}")
@@ -139,6 +154,7 @@ class InboxViewModel : ViewModel() {
                 launch { members.collect { soon() } }
             }
         }
+        viewModelScope.launch { com.erkam.peyk.PeykApp.resync.collect { refresh() } }
     }
 
     private fun soon() {
@@ -147,13 +163,39 @@ class InboxViewModel : ViewModel() {
     }
 
     fun refresh() {
-        viewModelScope.launch {
-            runCatching { Repo.conversations() }.onSuccess { list ->
-                _list.value = list
-                Repo.loadProfiles(list.mapNotNull { it.otherUser })
+        if (refreshing?.isActive == true) return
+        refreshing = viewModelScope.launch {
+            var attempt = 0
+            while (true) {
+                val r = runCatching { Repo.conversations() }
+                if (r.isSuccess) {
+                    val list = r.getOrThrow()
+                    _list.value = list
+                    _offline.value = false
+                    _loading.value = false
+                    Repo.loadProfiles(list.mapNotNull { it.otherUser })
+                    requestDigests()
+                    break
+                }
+                _offline.value = true
+                _loading.value = false
+                attempt++
+                if (attempt >= 5) break
+                delay(1500L * attempt) // kısa aralıklarla tekrar dene
             }
-            _loading.value = false
         }
+    }
+
+    /** Çok okunmamışı olan sohbetler için "Senin için" özetini arka planda hazırla (en çok 2 aynı anda). */
+    private fun requestDigests() {
+        val have = Repo.digests.value
+        _list.value.filter { it.unread >= DIGEST_MIN_UNREAD && !it.secretMode }
+            .filter { c -> have[c.id]?.unread != c.unread.coerceAtMost(200) }
+            .filter { c -> requested.add("${c.id}:${c.unread}") }
+            .take(6)
+            .forEach { c ->
+                viewModelScope.launch { digestSlots.acquire(); try { Repo.digest(c.id) } finally { digestSlots.release() } }
+            }
     }
 
     override fun onCleared() {
@@ -162,7 +204,7 @@ class InboxViewModel : ViewModel() {
     }
 }
 
-enum class Tab { Chats, Calls, Groups, Profile }
+enum class Tab { Chats, Calls, Profile }
 
 @Composable
 fun HomeScreen(nav: Nav, startTab: Tab = Tab.Chats) {
@@ -175,8 +217,7 @@ fun HomeScreen(nav: Nav, startTab: Tab = Tab.Chats) {
 
     Box(Modifier.fillMaxSize().background(p.bg)) {
         when (tab) {
-            Tab.Chats -> ChatsTab(nav, vm, groupsOnly = false)
-            Tab.Groups -> ChatsTab(nav, vm, groupsOnly = true)
+            Tab.Chats -> ChatsTab(nav, vm)
             Tab.Calls -> CallsTab(nav, vm)
             Tab.Profile -> ProfileTab(nav)
         }
@@ -200,7 +241,6 @@ fun PillNav(selected: Tab, me: Profile?, onSelect: (Tab) -> Unit, modifier: Modi
     ) {
         NavItem(Icons.Rounded.ChatBubble, "Sohbetler", selected == Tab.Chats) { onSelect(Tab.Chats) }
         NavItem(Icons.Rounded.Call, "Aramalar", selected == Tab.Calls) { onSelect(Tab.Calls) }
-        NavItem(Icons.Rounded.Groups, "Gruplar", selected == Tab.Groups) { onSelect(Tab.Groups) }
         val active = selected == Tab.Profile
         Row(
             Modifier.height(52.dp).clip(RoundedCornerShape(26.dp)).background(if (active) p.primary else Color.Transparent)
@@ -228,100 +268,81 @@ private fun NavItem(icon: ImageVector, label: String, active: Boolean, onClick: 
     }
 }
 
-// ---------------- Sohbetler ----------------
+// ---------------- Sohbetler (sakin liste) ----------------
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun ChatsTab(nav: Nav, vm: InboxViewModel, groupsOnly: Boolean) {
+fun ChatsTab(nav: Nav, vm: InboxViewModel) {
     val p = LocalPeyk.current
     val list by vm.list.collectAsState()
     val loading by vm.loading.collectAsState()
+    val offline by vm.offline.collectAsState()
     val profiles by Repo.profiles.collectAsState()
+    val digests by Repo.digests.collectAsState()
     var query by remember { mutableStateOf("") }
-    var filter by remember { mutableIntStateOf(0) } // 0 tümü 1 okunmamış 2 gruplar 3 sabitli
+    var searchOpen by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var people by remember { mutableStateOf<List<Profile>>(emptyList()) }
     var actionFor by remember { mutableStateOf<ConversationRow?>(null) }
-    var summaryFor by remember { mutableStateOf<ConversationRow?>(null) }
     val scope = rememberCoroutineScope()
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
 
     LaunchedEffect(query) {
         if (query.length >= 2) { delay(300); people = Repo.searchPeople(query) } else people = emptyList()
     }
+    LaunchedEffect(searchOpen) { if (searchOpen) runCatching { delay(50); focus.requestFocus() } }
 
     val shown = list.filter { c ->
-        (!groupsOnly || c.isGroup) &&
-            (query.isBlank() || c.displayTitle.contains(query, true) || (c.lastBody ?: "").contains(query, true)) &&
-            when (filter) { 1 -> c.unread > 0; 2 -> c.isGroup; 3 -> c.pinned; else -> true }
+        query.isBlank() || c.displayTitle.contains(query, true) || (c.lastBody ?: "").contains(query, true)
     }
-    val missed = list.filter { it.isGroup && it.unread >= 15 }.maxByOrNull { it.unread }
 
     Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(bottom = 110.dp)) {
             item {
-                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (groupsOnly) "Gruplar" else "Peyk", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-1.2).sp, color = p.text)
+                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Sohbetler", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-1.2).sp, color = p.text)
                     Spacer(Modifier.weight(1f))
-                    if (groupsOnly) SquareButton(Icons.Rounded.GroupAdd, "Yeni grup", { nav.newGroup() })
-                    else {
-                        SquareButton(Icons.Rounded.QrCodeScanner, "QR ile ekle", { nav.go("qr") })
-                        Spacer(Modifier.width(8.dp))
-                        Box {
-                            SquareButton(Icons.Rounded.MoreHoriz, "Menü", { menuOpen = true })
-                            if (menuOpen) MainMenu(nav, vm, onDismiss = { menuOpen = false })
-                        }
+                    SquareButton(Icons.Rounded.Search, "Ara", { searchOpen = !searchOpen; if (!searchOpen) query = "" },
+                        bg = if (searchOpen) p.primary else null, fg = if (searchOpen) Color.White else null)
+                    Spacer(Modifier.width(8.dp))
+                    Box {
+                        SquareButton(Icons.Rounded.MoreHoriz, "Menü", { menuOpen = true })
+                        if (menuOpen) MainMenu(nav, vm, onDismiss = { menuOpen = false })
                     }
                 }
             }
-            item {
+            if (offline) item {
                 Row(
-                    Modifier.padding(horizontal = 20.dp, vertical = 4.dp).fillMaxWidth().height(48.dp).clip(RoundedCornerShape(16.dp))
+                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.surface2)
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(color = p.muted, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text("Bağlantı bekleniyor… son bilinen sohbetler gösteriliyor", color = p.muted, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
+                    Text("Yenile", color = p.primary, fontWeight = FontWeight.Bold, fontSize = 12.5.sp, modifier = Modifier.clickable { vm.refresh() })
+                }
+            }
+            if (searchOpen) item {
+                Row(
+                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().height(48.dp).clip(RoundedCornerShape(16.dp))
                         .background(p.surface).padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(Icons.Rounded.Search, null, tint = p.muted, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(10.dp))
                     Box(Modifier.weight(1f)) {
-                        if (query.isEmpty()) Text(if (groupsOnly) "Gruplarda ara" else "Sohbet ya da kişi ara", color = p.muted, fontSize = 15.sp)
+                        if (query.isEmpty()) Text("Sohbet ya da kişi ara", color = p.muted, fontSize = 15.sp)
                         BasicTextField(
                             value = query, onValueChange = { query = it }, singleLine = true,
                             textStyle = TextStyle(color = p.text, fontSize = 15.sp, fontFamily = Jakarta),
-                            cursorBrush = SolidColor(p.primary), modifier = Modifier.fillMaxWidth()
+                            cursorBrush = SolidColor(p.primary), modifier = Modifier.fillMaxWidth().focusRequester(focus)
+                                .semantics { contentDescription = "Arama kutusu" }
                         )
                     }
                 }
             }
-            if (!groupsOnly) item {
-                val unread = list.count { it.unread > 0 }
-                LazyRow(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item { Chip("Tümü", filter == 0) { filter = 0 } }
-                    item { Chip("Okunmamış", filter == 1, count = unread) { filter = 1 } }
-                    item { Chip("Gruplar", filter == 2) { filter = 2 } }
-                    item { Chip("Sabitli", filter == 3) { filter = 3 } }
-                }
-            } else item { Spacer(Modifier.height(12.dp)) }
-
-            if (missed != null && query.isBlank() && !groupsOnly) item {
-                Column(
-                    Modifier.padding(horizontal = 20.dp).padding(bottom = 10.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp))
-                        .background(p.dark).padding(16.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconTile(Icons.Rounded.AutoAwesome, p.gold, Color(0xFF11151F), size = 28.dp, iconSize = 16.dp, radius = 9.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Kaçırdıkların", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                        Text("${missed.displayTitle} · ${missed.unread} mesaj", color = p.onDarkMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Text("Okumadığın mesajların özetini Peyk Asistan iki satırda çıkarsın.", color = Color(0xFFE6E9F0), fontSize = 14.sp, lineHeight = 20.sp)
-                    Spacer(Modifier.height(10.dp))
-                    Row {
-                        Text("Özeti göster", color = p.gold, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.clickable { summaryFor = missed })
-                        Spacer(Modifier.width(18.dp))
-                        Text("Sohbete git →", color = Color(0xFFF3C25B), fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.clickable { nav.openChat(missed.id) })
-                    }
-                }
-            }
+            item { Spacer(Modifier.height(8.dp)) }
 
             if (loading && list.isEmpty()) item {
                 Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = p.primary) }
@@ -331,17 +352,28 @@ fun ChatsTab(nav: Nav, vm: InboxViewModel, groupsOnly: Boolean) {
                     Text(if (query.isBlank()) "Henüz sohbet yok" else "Sonuç yok", fontWeight = FontWeight.Bold, color = p.text, fontSize = 16.sp)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        if (query.isBlank()) "Yukarıdaki arama kutusuna arkadaşının kullanıcı adını yaz." else "Başka bir isim dene.",
+                        if (query.isBlank()) "Sağ üstteki aramaya arkadaşının kullanıcı adını yaz." else "Başka bir isim dene.",
                         color = p.muted, fontSize = 14.sp
                     )
                 }
             }
-            items(shown, key = { it.id }) { c ->
-                ConversationItem(
-                    c, profiles[c.otherUser],
-                    onClick = { nav.openChat(c.id) },
-                    onLong = { actionFor = c }
+            itemsIndexed(shown, key = { _, c -> c.id }) { i, c ->
+                val first = i == 0
+                val last = i == shown.lastIndex
+                val shape = RoundedCornerShape(
+                    topStart = if (first) 22.dp else 0.dp, topEnd = if (first) 22.dp else 0.dp,
+                    bottomStart = if (last) 22.dp else 0.dp, bottomEnd = if (last) 22.dp else 0.dp,
                 )
+                Box(
+                    Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(shape).background(p.surface)
+                        .padding(start = 4.dp, end = 4.dp, top = if (first) 4.dp else 0.dp, bottom = if (last) 4.dp else 0.dp)
+                ) {
+                    ConversationItem(
+                        c, profiles[c.otherUser], digests[c.id],
+                        onClick = { nav.openChat(c.id) },
+                        onLong = { actionFor = c }
+                    )
+                }
             }
             if (people.isNotEmpty()) {
                 item { com.erkam.peyk.ui.common.SectionLabel("Kişiler") }
@@ -366,68 +398,84 @@ fun ChatsTab(nav: Nav, vm: InboxViewModel, groupsOnly: Boolean) {
     }
 
     actionFor?.let { c -> ConversationActions(c, onDismiss = { actionFor = null; vm.refresh() }) }
-    summaryFor?.let { c -> SummaryDialog(c) { summaryFor = null } }
 }
 
+/** Özet sohbetin şu anki okunmamışlarına mı ait? */
+fun DigestRow?.freshFor(c: ConversationRow): Digest? =
+    this?.takeIf { it.unread == c.unread.coerceAtMost(200) }?.data
+
 @Composable
-fun Chip(text: String, active: Boolean, count: Int = 0, onClick: () -> Unit) {
+fun DigestTag(d: Digest) {
     val p = LocalPeyk.current
+    val goldText = if (p.isDark) p.gold else Color(0xFF8A5F00)
+    val (label, gold) = when {
+        d.forMe > 0 -> "${d.forMe} şey senin için" to true
+        d.karar.isNotEmpty() -> "Bir karar var" to true
+        else -> "Sana bir şey yok" to false
+    }
     Row(
-        Modifier.height(36.dp).clip(RoundedCornerShape(18.dp))
-            .background(if (active) (if (p.isDark) p.primary else p.text) else p.surface)
-            .then(if (!active) Modifier.border(1.dp, p.line, RoundedCornerShape(18.dp)) else Modifier)
-            .clickable(onClick = onClick).padding(horizontal = 16.dp),
+        Modifier.clip(RoundedCornerShape(50)).background(if (gold) p.goldSoft else p.surface2).padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(text, color = if (active) (if (p.isDark) Color.White else p.bg) else p.text, fontSize = 14.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium)
-        if (count > 0) { Spacer(Modifier.width(5.dp)); Text(count.toString(), color = if (active) p.gold else p.primary, fontWeight = FontWeight.Bold, fontSize = 14.sp) }
+        if (gold) { Icon(Icons.Rounded.AutoAwesome, null, tint = goldText, modifier = Modifier.size(11.dp)); Spacer(Modifier.width(4.dp)) }
+        Text(label, color = if (gold) goldText else p.muted, fontSize = 11.5.sp, fontWeight = if (gold) FontWeight.ExtraBold else FontWeight.Bold, maxLines = 1)
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ConversationItem(c: ConversationRow, other: Profile?, onClick: () -> Unit, onLong: () -> Unit) {
+fun ConversationItem(c: ConversationRow, other: Profile?, digest: DigestRow?, onClick: () -> Unit, onLong: () -> Unit) {
     val p = LocalPeyk.current
     val me = Backend.myId
+    val many = c.unread >= DIGEST_MIN_UNREAD
+    val d = digest.freshFor(c)
     Row(
-        Modifier.padding(horizontal = 8.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp))
-            .background(if (c.unread > 0) p.surface else Color.Transparent)
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
             .combinedClickable(onClick = onClick, onLongClick = onLong)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Avatar(c.displayTitle, c.otherUser ?: c.id, c.avatarPath, size = 52.dp, online = other?.isOnline == true)
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(c.displayTitle, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                Text(c.displayTitle, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 if (c.secretMode) { Spacer(Modifier.width(5.dp)); Icon(Icons.Rounded.VisibilityOff, "Gizli sohbet", tint = p.teal, modifier = Modifier.size(15.dp)) }
                 if (c.isMuted) { Spacer(Modifier.width(5.dp)); Icon(Icons.Rounded.NotificationsOff, "Sessizde", tint = p.muted, modifier = Modifier.size(15.dp)) }
                 Spacer(Modifier.weight(1f))
-                Text(listTime(c.lastMessageAt), fontSize = 12.sp, color = if (c.unread > 0) p.primary else p.muted, fontWeight = if (c.unread > 0) FontWeight.SemiBold else FontWeight.Normal)
+                Spacer(Modifier.width(8.dp))
+                Text(listTime(c.lastMessageAt), fontSize = 11.5.sp, color = p.muted, fontWeight = FontWeight.SemiBold)
             }
-            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                val prefix = when {
-                    c.lastSender == null -> ""
-                    c.lastSender == me -> "Sen: "
-                    c.isGroup -> "${c.lastSenderName?.split(" ")?.firstOrNull() ?: ""}: "
-                    else -> ""
+                if (many) {
+                    Text("${c.unread} yeni mesaj", fontSize = 13.sp, color = p.muted, maxLines = 1, modifier = Modifier.weight(1f))
+                } else {
+                    val prefix = when {
+                        c.lastSender == null -> ""
+                        c.lastSender == me -> "Sen: "
+                        c.isGroup -> "${c.lastSenderName?.split(" ")?.firstOrNull() ?: ""}: "
+                        else -> ""
+                    }
+                    val (icon, text) = when (c.lastKind) {
+                        "voice" -> Icons.Rounded.Mic to "Sesli mesaj"
+                        "image" -> Icons.Rounded.Image to "Fotoğraf"
+                        "video" -> Icons.Rounded.Videocam to "Video"
+                        "poll" -> Icons.Rounded.Poll to "Anket: ${c.lastBody ?: ""}"
+                        "assistant" -> Icons.Rounded.AutoAwesome to "Peyk Asistan: ${c.lastBody ?: ""}"
+                        null -> null to "Sohbete başla"
+                        else -> null to (c.lastBody ?: "")
+                    }
+                    Text(prefix, fontSize = 13.sp, color = p.muted, maxLines = 1)
+                    if (icon != null) { Icon(icon, null, tint = p.primary, modifier = Modifier.size(14.dp)); Spacer(Modifier.width(4.dp)) }
+                    Text(text, fontSize = 13.sp, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 }
-                val (icon, text) = when (c.lastKind) {
-                    "voice" -> Icons.Rounded.Mic to "Sesli mesaj"
-                    "image" -> Icons.Rounded.Image to "Fotoğraf"
-                    "video" -> Icons.Rounded.Videocam to "Video"
-                    "poll" -> Icons.Rounded.Poll to "Anket: ${c.lastBody ?: ""}"
-                    "assistant" -> Icons.Rounded.AutoAwesome to "Peyk Asistan: ${c.lastBody ?: ""}"
-                    null -> null to "Sohbete başla"
-                    else -> null to (c.lastBody ?: "")
-                }
-                Text(prefix, fontSize = 14.sp, color = p.muted, maxLines = 1)
-                if (icon != null) { Icon(icon, null, tint = p.primary, modifier = Modifier.size(15.dp)); Spacer(Modifier.width(4.dp)) }
-                Text(text, fontSize = 14.sp, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Spacer(Modifier.width(8.dp))
                 if (c.pinned) { Icon(Icons.Rounded.PushPin, "Sabitli", tint = p.muted, modifier = Modifier.size(15.dp)); Spacer(Modifier.width(4.dp)) }
-                if (c.unread > 0) Badge(c.unread)
+                when {
+                    many && d != null -> DigestTag(d)
+                    c.unread > 0 -> Badge(c.unread)
+                }
             }
         }
     }
@@ -454,22 +502,6 @@ fun ConversationActions(c: ConversationRow, onDismiss: () -> Unit) {
             }, trailing = {})
         }
     }
-}
-
-@Composable
-fun SummaryDialog(c: ConversationRow, onDismiss: () -> Unit) {
-    val p = LocalPeyk.current
-    var text by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(c.id) {
-        text = Repo.ai("summarize", mapOf("conversation_id" to c.id)).getOrElse { "Özet şu an alınamadı. (${it.message ?: "yapay zekâ ayarlı değil"})" }
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss, containerColor = p.surface,
-        icon = { Icon(Icons.Rounded.AutoAwesome, null, tint = p.gold) },
-        title = { Text("Kaçırdıkların · ${c.displayTitle}", fontWeight = FontWeight.ExtraBold) },
-        text = { if (text == null) CircularProgressIndicator(color = p.primary) else Text(text!!, fontSize = 15.sp, lineHeight = 22.sp) },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Tamam", color = p.primary, fontWeight = FontWeight.Bold) } }
-    )
 }
 
 @Composable

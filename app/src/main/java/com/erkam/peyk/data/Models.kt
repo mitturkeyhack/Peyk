@@ -163,3 +163,32 @@ data class ScheduledMessage(
     val body: String? = null,
     @SerialName("send_at") val sendAt: String,
 )
+
+/** "Senin için" özeti: okunmamış mesajlardan bu kişiye düşenler */
+@Serializable
+data class DigestQuestion(
+    val kim: String = "",
+    val metin: String = "",
+    val mid: String? = null,
+)
+
+@Serializable
+data class Digest(
+    val sorulan: List<DigestQuestion> = emptyList(),
+    val karar: List<String> = emptyList(),
+    val beklenen: List<String> = emptyList(),
+    val ozet: String = "",
+    val count: Int = 0,
+) {
+    /** Kişiye doğrudan düşen iş sayısı (soru + beklenen) */
+    val forMe: Int get() = sorulan.size + beklenen.size
+    val total: Int get() = sorulan.size + karar.size + beklenen.size
+}
+
+@Serializable
+data class DigestRow(
+    @SerialName("conversation_id") val conversationId: String,
+    val upto: String,
+    val unread: Int = 0,
+    val data: Digest = Digest(),
+)
