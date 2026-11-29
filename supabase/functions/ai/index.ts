@@ -135,6 +135,7 @@ Görevin: sadece ${myName} için önemli olanları çıkarmak. Sohbetin genel g�
 - "karar": grupta kesinleşen plan/karar (saat, yer, tarih) (en fazla 2, kısa cümle).
 - "beklenen": ${myName}'dan yapması istenen iş (en fazla 2, kimin istediğini parantezle yaz).
 - "ozet": hiçbiri yoksa sohbeti tek kısa cümleyle özetle; varsa boş bırak.
+Soru işaretiyle doğrudan ondan bir şey istenmişse (ör. "Topu sen getirir misin?") bu "sorulan"a girer; aynı şeyi "beklenen"e tekrar yazma.
 Uydurma; mesajlarda yoksa listeyi boş bırak.
 SADECE şu biçimde geçerli JSON döndür, başka hiçbir şey yazma:
 {"sorulan":[{"no":3,"kim":"Ad","metin":"soru"}],"karar":["..."],"beklenen":["..."],"ozet":""}
