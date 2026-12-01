@@ -50,6 +50,8 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.foundation.layout.offset
 
 val TR: Locale = Locale.forLanguageTag("tr-TR")
 
@@ -62,6 +64,7 @@ fun Avatar(
     online: Boolean = false,
     goldRing: Boolean = false,
     group: Boolean = false,
+    secret: Boolean = false,
 ) {
     val p = LocalPeyk.current
     val (bg, fg) = avatarColors(seed, p.isDark)
@@ -80,10 +83,19 @@ fun Avatar(
             }
         }
         if (online) {
+            // Gizli sohbette sağ alt köşe kilide ayrıldı, çevrimiçi noktası sağ üste geçer
             Box(
-                Modifier.align(Alignment.BottomEnd).size(size * 0.24f).clip(CircleShape)
+                Modifier.align(if (secret) Alignment.TopEnd else Alignment.BottomEnd).size(size * 0.24f).clip(CircleShape)
                     .background(p.bg).padding(2.dp).clip(CircleShape).background(Brand.Online)
             )
+        }
+        if (secret) {
+            val badge = size * 0.42f
+            Box(
+                Modifier.align(Alignment.BottomEnd).offset(x = 3.dp, y = 3.dp).size(badge).clip(CircleShape)
+                    .background(p.bg).padding(2.dp).clip(CircleShape).background(p.teal),
+                contentAlignment = Alignment.Center
+            ) { Icon(Icons.Rounded.Lock, "Gizli sohbet", tint = p.bg, modifier = Modifier.size(badge * 0.5f)) }
         }
     }
 }

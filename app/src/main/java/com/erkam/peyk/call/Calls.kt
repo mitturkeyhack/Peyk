@@ -50,6 +50,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.OffsetDateTime
+import com.erkam.peyk.util.friendly
 
 data class CallParticipant(
     val id: String,
@@ -274,7 +275,7 @@ object CallManager {
             startService(ctx, call.video)
             refresh()
         }.onFailure {
-            _state.update { s -> s?.copy(error = "Bağlanılamadı: ${it.message ?: "bilinmeyen hata"}") }
+            _state.update { s -> s?.copy(error = it.friendly("Bağlanılamadı. Tekrar dene.")) }
         }
     }
 

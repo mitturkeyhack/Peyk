@@ -84,6 +84,14 @@ import com.erkam.peyk.util.shareText
 import com.erkam.peyk.util.toast
 import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.launch
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ExperimentalMaterial3Api
+import com.erkam.peyk.util.friendly
 
 @Composable
 fun ProfileTab(nav: Nav) {
@@ -94,6 +102,8 @@ fun ProfileTab(nav: Nav) {
     val me = Backend.myId?.let { profiles[it] }
     var themeOpen by remember { mutableStateOf(false) }
     var traceInfo by remember { mutableStateOf(false) }
+    var undo by remember { mutableStateOf(Prefs.undoSeconds) }
+    var undoOpen by remember { mutableStateOf(false) }
     val theme by Prefs.theme.collectAsState()
 
     LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(bottom = 110.dp)) {
@@ -145,14 +155,11 @@ fun ProfileTab(nav: Nav) {
         item { SectionLabel("Peyk'e özel") }
         item {
             var autoTr by remember { mutableStateOf(Prefs.autoTranscribe) }
-            var undo by remember { mutableStateOf(Prefs.undoSeconds) }
             var autoDl by remember { mutableStateOf(Prefs.autoDownload) }
             Card {
                 SettingRow(Icons.Rounded.AutoAwesome, Color(0xFF11151F), p.gold, "Peyk Asistan", "Sesli mesajları otomatik yazıya çevir",
                     trailing = { PeykSwitch(autoTr, { autoTr = it; Prefs.autoTranscribe = it }, "Otomatik yazıya çevir") })
-                SettingRow(Icons.Rounded.Timer, p.tealSoft, p.teal, "Gönderimi geri al", if (undo == 0) "Kapalı" else "$undo saniye", onClick = {
-                    undo = when (undo) { 5 -> 10; 10 -> 0; 0 -> 3; else -> 5 }; Prefs.undoSeconds = undo
-                })
+                SettingRow(Icons.Rounded.Timer, p.tealSoft, p.teal, "Gönderimi geri al", if (undo == 0) "Kapalı" else "$undo saniye", onClick = { undoOpen = true })
                 SettingRow(Icons.Rounded.DeleteOutline, p.dangerSoft, p.danger, "İz bırakmadan sil", "\"Mesaj silindi\" yazısı çıkmaz",
                     trailing = { PeykSwitch(true, { traceInfo = true }, "İz bırakmadan sil") })
                 SettingRow(Icons.Rounded.Storage, Color(0xFFDDEFF5).let { if (p.isDark) Color(0xFF13303A) else it }, if (p.isDark) Color(0xFFA9DCEB) else Color(0xFF0B5568),
@@ -187,6 +194,7 @@ fun ProfileTab(nav: Nav) {
         },
         confirmButton = {}
     )
+    if (undoOpen) UndoSecondsSheet(current = undo, onPick = { undo = it; Prefs.undoSeconds = it; undoOpen = false }, onDismiss = { undoOpen = false })
     if (traceInfo) AlertDialog(
         onDismissRequest = { traceInfo = false }, containerColor = p.surface,
         title = { Text("İz bırakmadan sil", fontWeight = FontWeight.ExtraBold) },
@@ -207,7 +215,7 @@ fun EditProfileScreen(nav: Nav) {
     var username by remember(me?.id) { mutableStateOf(me?.username ?: "") }
     var busy by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
-        if (uri != null) scope.launch { busy = true; runCatching { Repo.uploadAvatar(readImageBytes(ctx, uri, 512)) }.onFailure { toast(ctx, "Yüklenemedi") }; busy = false }
+        if (uri != null) scope.launch { busy = true; runCatching { Repo.uploadAvatar(readImageBytes(ctx, uri, 512)) }.onFailure { toast(ctx, it.friendly("Yüklenemedi.")) }; busy = false }
     }
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding().imePadding()) {
         TopBar("Profili düzenle", onBack = { nav.back() })
@@ -231,7 +239,7 @@ fun EditProfileScreen(nav: Nav) {
                     busy = true
                     if (username != me?.username && !Repo.usernameFree(username)) { toast(ctx, "Bu kullanıcı adı alınmış"); busy = false; return@launch }
                     runCatching { Repo.updateMe(displayName = name.trim(), username = username, about = about.trim()) }
-                        .onSuccess { nav.back() }.onFailure { toast(ctx, "Kaydedilemedi") }
+                        .onSuccess { nav.back() }.onFailure { toast(ctx, it.friendly("Kaydedilemedi.")) }
                     busy = false
                 }
             })
@@ -327,6 +335,84 @@ private fun ReceiptSample(name: String, seed: String, allowedPerson: Boolean, mo
             Icon(Icons.Rounded.DoneAll, null, tint = if (sees) Color(0xFF8FB0FF) else Color(0xFFA9B0C0), modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
             Text(if (sees) "Okundu" else "İletildi", color = if (sees) Color(0xFF8FB0FF) else Color(0xFFA9B0C0), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+
+/** "Gönderimi geri al" süresi: alttan açılan seçim penceresi. Seçince kendiliğinden kapanır. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun UndoSecondsSheet(current: Int, onPick: (Int) -> Unit, onDismiss: () -> Unit) {
+    val p = LocalPeyk.current
+    val options = listOf(
+        0 to ("Kapalı" to "Mesaj hemen gider"),
+        3 to ("3 saniye" to "Hızlı yazanlar için"),
+        5 to ("5 saniye" to "Önerilen"),
+        10 to ("10 saniye" to "Düşünmeye zaman kalsın"),
+    )
+    ModalBottomSheet(
+        onDismissRequest = onDismiss, containerColor = p.surface,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 28.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(p.tealSoft), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Timer, null, tint = p.teal, modifier = Modifier.size(22.dp))
+                }
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text("Gönderimi geri al", fontWeight = FontWeight.ExtraBold, fontSize = 19.sp, color = p.text)
+                    Text("Mesajın bu süre boyunca bekler, istersen geri çekersin.", fontSize = 13.sp, color = p.muted, lineHeight = 18.sp)
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            options.forEach { (secs, labels) ->
+                val selected = secs == current
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = 8.dp).heightIn(min = 56.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (selected) p.tealSoft else p.surface2)
+                        .border(if (selected) 1.5.dp else 1.dp, if (selected) p.teal else p.line, RoundedCornerShape(16.dp))
+                        .selectable(selected = selected, role = Role.RadioButton, onClick = { onPick(secs) })
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(labels.first, fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold, fontSize = 15.sp, color = p.text)
+                        Text(labels.second, fontSize = 12.sp, color = if (selected) p.onTealSoft else p.muted)
+                    }
+                    Box(
+                        Modifier.size(22.dp).clip(CircleShape).border(2.dp, if (selected) p.teal else p.line, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) { if (selected) Box(Modifier.size(10.dp).clip(CircleShape).background(p.teal)) }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.bg).padding(horizontal = 14.dp, vertical = 12.dp)) {
+                Text("SOHBETTE BÖYLE GÖRÜNÜR", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = p.muted, letterSpacing = 0.7.sp)
+                Spacer(Modifier.height(8.dp))
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Row(
+                        Modifier.clip(RoundedCornerShape(22.dp)).background(Color(0xFF11151F))
+                            .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(if (current == 0) "Mesaj hemen gider" else "Mesaj gönderildi", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        if (current > 0) {
+                            Spacer(Modifier.width(12.dp))
+                            Row(
+                                Modifier.height(32.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFFF3C25B)).padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.Undo, null, tint = Color(0xFF11151F), modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Geri al · $current", color = Color(0xFF11151F), fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

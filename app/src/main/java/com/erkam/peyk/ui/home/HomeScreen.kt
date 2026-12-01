@@ -53,7 +53,6 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -115,6 +114,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.time.OffsetDateTime
+import com.erkam.peyk.util.friendly
+import androidx.compose.material.icons.rounded.Lock
 
 class InboxViewModel : ViewModel() {
     // Telefondaki son listeyi hemen göster, internetten gelen gelince yerine koy
@@ -409,12 +410,11 @@ fun ConversationItem(c: ConversationRow, other: Profile?, onClick: () -> Unit, o
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Avatar(c.displayTitle, c.otherUser ?: c.id, c.avatarPath, size = 52.dp, online = other?.isOnline == true)
+        Avatar(c.displayTitle, c.otherUser ?: c.id, c.avatarPath, size = 52.dp, online = other?.isOnline == true, secret = c.secretMode)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(c.displayTitle, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                if (c.secretMode) { Spacer(Modifier.width(5.dp)); Icon(Icons.Rounded.VisibilityOff, "Gizli sohbet", tint = p.teal, modifier = Modifier.size(15.dp)) }
                 if (c.isMuted) { Spacer(Modifier.width(5.dp)); Icon(Icons.Rounded.NotificationsOff, "Sessizde", tint = p.muted, modifier = Modifier.size(15.dp)) }
                 Spacer(Modifier.weight(1f))
                 Text(listTime(c.lastMessageAt), fontSize = 12.sp, color = if (c.unread > 0) p.primary else p.muted, fontWeight = if (c.unread > 0) FontWeight.SemiBold else FontWeight.Normal)
@@ -474,7 +474,7 @@ fun SummaryDialog(c: ConversationRow, onDismiss: () -> Unit) {
     val p = LocalPeyk.current
     var text by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(c.id) {
-        text = Repo.ai("summarize", mapOf("conversation_id" to c.id)).getOrElse { "Özet şu an alınamadı. (${it.message ?: "yapay zekâ ayarlı değil"})" }
+        text = Repo.ai("summarize", mapOf("conversation_id" to c.id)).getOrElse { it.friendly("Özet şu an alınamadı. Biraz sonra tekrar dene.") }
     }
     AlertDialog(
         onDismissRequest = onDismiss, containerColor = p.surface,
@@ -502,7 +502,7 @@ fun MainMenu(nav: Nav, vm: InboxViewModel, onDismiss: () -> Unit) {
             MenuRow(Icons.Rounded.Schedule, p.primarySoft, p.primary, "Zamanlı mesajlar", "Saati gelince kendisi gider") { onDismiss(); nav.go("scheduled") }
             MenuRow(Icons.Rounded.Bookmark, p.goldSoft, if (p.isDark) p.gold else Color(0xFF7A4B00), "Kaydedilenler", "Kendine notlar ve saklanan mesajlar") { onDismiss(); nav.go("saved") }
             MenuRow(Icons.Rounded.NotificationsActive, p.tealSoft, p.teal, "Hatırlatılacaklar", "\"Sonra hatırlat\" dediğin mesajlar") { onDismiss(); nav.go("reminders") }
-            MenuRow(Icons.Rounded.VisibilityOff, if (p.isDark) p.surface2 else Color(0xFF11151F), Color.White, "Gizli sohbet", "Ekran görüntüsü alınamaz, 24 saatte silinir") { onDismiss(); nav.go("new?secret=true") }
+            MenuRow(Icons.Rounded.Lock, if (p.isDark) p.surface2 else Color(0xFF11151F), Color.White, "Gizli sohbet", "Ekran görüntüsü alınamaz, 24 saatte silinir") { onDismiss(); nav.go("new?secret=true") }
             MenuRow(Icons.Rounded.DoneAll, p.surface2, p.text, "Tümünü okundu yap", null) {
                 onDismiss(); scope.launch { Repo.markAllRead(); vm.refresh() }
             }

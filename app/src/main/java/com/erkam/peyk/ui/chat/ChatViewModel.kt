@@ -49,6 +49,7 @@ import kotlinx.serialization.json.add
 import java.io.File
 import java.time.OffsetDateTime
 import java.util.UUID
+import com.erkam.peyk.util.friendly
 
 data class Pending(val msg: NewMessage, val secondsLeft: Int)
 
@@ -129,7 +130,7 @@ class ChatViewModel(val conv: String) : ViewModel() {
                 list + arrived
             }
             endReached = list.size < 60
-        }.onFailure { if (_messages.value.isEmpty()) _toast.value = "Sohbet yüklenemedi" }
+        }.onFailure { if (_messages.value.isEmpty()) _toast.value = it.friendly("Sohbet yüklenemedi.") }
         _loading.value = false
         reads.await()
         if (msgs.isSuccess) Repo.markRead(conv)
@@ -297,7 +298,7 @@ class ChatViewModel(val conv: String) : ViewModel() {
     private suspend fun deliver(m: NewMessage) {
         runCatching { Repo.send(m) }
             .onSuccess { sent -> _messages.update { (it.filterNot { x -> x.id == sent.id } + sent).sortedBy { x -> x.createdAt } } }
-            .onFailure { _toast.value = "Mesaj gönderilemedi" }
+            .onFailure { _toast.value = it.friendly("Mesaj gönderilemedi.") }
     }
 
     /** Geri al: mesaj hiç gitmez; metni geri döndürür */
@@ -328,7 +329,7 @@ class ChatViewModel(val conv: String) : ViewModel() {
                 val path = Repo.uploadMedia(conv, bytes, if (isVideo) "mp4" else "jpg")
                 deliver(NewMessage(id = UUID.randomUUID().toString(), conversationId = conv, senderId = me, kind = if (isVideo) "video" else "image", mediaPath = path,
                     mediaMeta = buildJsonObject { put("mime", mime); put("size", bytes.size) }))
-            }.onFailure { _toast.value = "Gönderilemedi: ${it.message ?: ""}" }
+            }.onFailure { _toast.value = it.friendly("Gönderilemedi. Tekrar dene.") }
             _busy.value = null
         }
     }
@@ -342,7 +343,7 @@ class ChatViewModel(val conv: String) : ViewModel() {
                     mediaMeta = buildJsonObject { put("duration_ms", durationMs); putJsonArray("wave") { wave.forEach { add(it) } } }))
                 _messages.update { (it.filterNot { x -> x.id == sent.id } + sent).sortedBy { x -> x.createdAt } }
                 if (Prefs.autoTranscribe) transcribe(sent.id, quiet = true)
-            }.onFailure { _toast.value = "Sesli mesaj gönderilemedi" }
+            }.onFailure { _toast.value = it.friendly("Sesli mesaj gönderilemedi.") }
         }
     }
 
@@ -350,7 +351,7 @@ class ChatViewModel(val conv: String) : ViewModel() {
         viewModelScope.launch {
             Repo.ai("transcribe", mapOf("message_id" to id))
                 .onSuccess { t -> _messages.update { list -> list.map { if (it.id == id) it.copy(transcript = t) else it } } }
-                .onFailure { if (!quiet) _toast.value = "Yazıya çevrilemedi: ${it.message ?: ""}" }
+                .onFailure { if (!quiet) _toast.value = it.friendly("Yazıya çevrilemedi.") }
         }
     }
 
@@ -358,7 +359,7 @@ class ChatViewModel(val conv: String) : ViewModel() {
         viewModelScope.launch {
             _busy.value = "Peyk Asistan düşünüyor…"
             Repo.ai("assistant", mapOf("conversation_id" to conv, "prompt" to prompt))
-                .onFailure { _toast.value = "Asistan cevap veremedi: ${it.message ?: ""}" }
+                .onFailure { _toast.value = it.friendly("Asistan şu an cevap veremedi.") }
             _busy.value = null
         }
     }
@@ -367,7 +368,7 @@ class ChatViewModel(val conv: String) : ViewModel() {
         viewModelScope.launch {
             runCatching { Repo.createPoll(conv, question, options) }
                 .onSuccess { m -> _messages.update { (it.filterNot { x -> x.id == m.id } + m).sortedBy { x -> x.createdAt } }; loadPolls(listOf(m)) }
-                .onFailure { _toast.value = "Anket oluşturulamadı" }
+                .onFailure { _toast.value = it.friendly("Anket oluşturulamadı.") }
         }
     }
 
@@ -381,7 +382,7 @@ class ChatViewModel(val conv: String) : ViewModel() {
 
     fun deleteForEveryone(id: String) {
         _messages.update { list -> list.filterNot { it.id == id } }
-        viewModelScope.launch { runCatching { Repo.deleteForEveryone(id) }.onFailure { _toast.value = "Silinemedi" } }
+        viewModelScope.launch { runCatching { Repo.deleteForEveryone(id) }.onFailure { _toast.value = it.friendly("Silinemedi.") } }
     }
 
     fun deleteForMe(id: String) { Prefs.hideForMe(id) }

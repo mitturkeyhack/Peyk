@@ -68,7 +68,6 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -129,6 +128,7 @@ import com.erkam.peyk.ui.auth.peykFieldColors
 import com.erkam.peyk.ui.common.Avatar
 import com.erkam.peyk.ui.common.IconTile
 import com.erkam.peyk.ui.common.PeykSwitch
+import com.erkam.peyk.ui.common.PrimaryButton
 import com.erkam.peyk.ui.common.SettingRow
 import com.erkam.peyk.ui.common.TR
 import com.erkam.peyk.ui.common.clock
@@ -154,6 +154,11 @@ import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.util.Calendar
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.ScreenLockPortrait
+import androidx.compose.material.icons.rounded.PhonelinkErase
+import androidx.compose.material.icons.rounded.Shield
 
 private val nameColorsLight = listOf(Color(0xFFB4580B), Color(0xFF0F7A4A), Color(0xFF8A1F44), Color(0xFF4B2C9B), Color(0xFF0B5568), Color(0xFF1E3A8A))
 private val nameColorsDark = listOf(Color(0xFFF3A35B), Color(0xFF6FD9A4), Color(0xFFF09AB7), Color(0xFFBBA8F5), Color(0xFF7FCFE6), Color(0xFF9DB8FF))
@@ -189,6 +194,7 @@ fun ChatScreen(conv: String, nav: Nav) {
     var showPoll by remember { mutableStateOf(false) }
     var showSchedule by remember { mutableStateOf(false) }
     var showInfo by remember { mutableStateOf(false) }
+    var showSecretInfo by remember { mutableStateOf(false) }
     var seenFor by remember { mutableStateOf<Message?>(null) }
 
     LaunchedEffect(toastMsg) { toastMsg?.let { toast(ctx, it); vm.clearToast() } }
@@ -233,12 +239,11 @@ fun ChatScreen(conv: String, nav: Nav) {
             Row(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable { showInfo = true }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 val other = info.otherId?.let { profiles[it] }
                 if (info.title.isBlank()) Box(Modifier.size(42.dp).clip(CircleShape).background(p.surface2))
-                else Avatar(info.title, info.otherId ?: conv, info.avatarPath, size = 42.dp, online = other?.isOnline == true)
+                else Avatar(info.title, info.otherId ?: conv, info.avatarPath, size = 42.dp, online = other?.isOnline == true, secret = info.secretMode)
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(info.title, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, false))
-                        if (info.secretMode) { Spacer(Modifier.width(5.dp)); Icon(Icons.Rounded.VisibilityOff, "Gizli", tint = p.teal, modifier = Modifier.size(15.dp)) }
                     }
                     val sub = when {
                         typing.isNotEmpty() -> if (info.isGroup) typing.joinToString { nameOf(it).split(" ").first() } + " yazıyor…" else "yazıyor…"
@@ -246,7 +251,12 @@ fun ChatScreen(conv: String, nav: Nav) {
                             (if (members.size > 4) " ve ${members.size - 4} kişi" else "")
                         else -> lastSeenText(other?.lastSeen)
                     }
-                    Text(sub, fontSize = 12.sp, color = if (typing.isNotEmpty()) p.primary else p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    if (info.secretMode && typing.isEmpty()) {
+                        // Gizli sohbette alt satır: süreyi söyler, dokununca bilgi kartı açılır
+                        Text("Gizli sohbet · 24 saatte silinir", fontSize = 12.sp, color = p.teal, fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { showSecretInfo = true })
+                    } else Text(sub, fontSize = 12.sp, color = if (typing.isNotEmpty()) p.primary else p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         fontWeight = if (typing.isNotEmpty()) FontWeight.SemiBold else FontWeight.Normal)
                 }
             }
@@ -255,13 +265,6 @@ fun ChatScreen(conv: String, nav: Nav) {
             HeaderIcon(Icons.Rounded.Call, "Sesli arama") { vm.startCall(false) }
         }
 
-        if (info.secretMode) {
-            Row(Modifier.fillMaxWidth().background(p.tealSoft).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.VisibilityOff, null, tint = p.teal, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Gizli sohbet: mesajlar 24 saat sonra silinir, ekran görüntüsü alınamaz.", fontSize = 12.sp, color = p.onTealSoft)
-            }
-        }
         val pinned = visible.lastOrNull { it.pinned }
         if (pinned != null) {
             Row(Modifier.fillMaxWidth().background(p.surface).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -465,6 +468,7 @@ fun ChatScreen(conv: String, nav: Nav) {
             confirmButton = { TextButton(onClick = { seenFor = null }) { Text("Tamam", color = p.primary) } }
         )
     }
+    if (showSecretInfo) SecretInfoSheet(onClose = { showSecretInfo = false }, onTurnOff = { vm.setSecret(false); showSecretInfo = false })
     if (showInfo) ChatInfoSheet(vm, info, members, onDismiss = { showInfo = false }, onLeft = { showInfo = false; nav.back() })
 }
 
@@ -1056,7 +1060,7 @@ private fun ChatInfoSheet(vm: ChatViewModel, info: ChatInfo, members: List<Membe
                 com.erkam.peyk.ui.common.Card {
                     SettingRow(Icons.Rounded.NotificationsOff, p.goldSoft, if (p.isDark) p.gold else Color(0xFF7A4B00), "Sessize al", if (muted) "Bildirimler kapalı" else "Bildirimler açık",
                         trailing = { PeykSwitch(muted, { vm.toggleMute() }, "Sessize al") })
-                    SettingRow(Icons.Rounded.VisibilityOff, Color(0xFF11151F), Color.White, "Gizli sohbet", "24 saatte silinir, ekran görüntüsü engellenir",
+                    SettingRow(Icons.Rounded.Lock, Color(0xFF11151F), Color.White, "Gizli sohbet", "24 saatte silinir, ekran görüntüsü engellenir",
                         trailing = { PeykSwitch(info.secretMode, { vm.setSecret(it) }, "Gizli sohbet") })
                     if (info.isGroup && iAmAdmin) SettingRow(Icons.Rounded.Edit, p.primarySoft, p.primary, "Grup adını değiştir", onClick = { renaming = true })
                 }
@@ -1102,4 +1106,52 @@ private fun ChatInfoSheet(vm: ChatViewModel, info: ChatInfo, members: List<Membe
         confirmButton = { TextButton(onClick = { vm.rename(newTitle.trim()); renaming = false }) { Text("Kaydet", color = p.primary, fontWeight = FontWeight.Bold) } },
         dismissButton = { TextButton(onClick = { renaming = false }) { Text("Vazgeç", color = p.muted) } }
     )
+}
+
+
+/** Gizli sohbet bilgi kartı: "Gizli sohbet · 24 saatte silinir" yazısına dokununca açılır. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SecretInfoSheet(onClose: () -> Unit, onTurnOff: () -> Unit) {
+    val p = LocalPeyk.current
+    ModalBottomSheet(onDismissRequest = onClose, containerColor = p.surface, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.size(64.dp).clip(RoundedCornerShape(22.dp)).background(p.tealSoft), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Shield, null, tint = p.teal, modifier = Modifier.size(32.dp))
+            }
+            Spacer(Modifier.height(10.dp))
+            Text("Bu sohbet gizli", fontWeight = FontWeight.ExtraBold, fontSize = 21.sp, color = p.text)
+            Text("Sohbetteki herkes için aynı kurallar geçerli.", fontSize = 13.sp, color = p.muted)
+            Spacer(Modifier.height(18.dp))
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(p.surface2).padding(vertical = 4.dp)) {
+                SecretRule(Icons.Rounded.Timer, "24 saatte silinir", "Her mesaj gönderildikten 24 saat sonra kaybolur")
+                Box(Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(1.dp).background(p.line))
+                SecretRule(Icons.Rounded.ScreenLockPortrait, "Ekran görüntüsü alınamaz", "Ekran kaydında da sohbet siyah görünür")
+                Box(Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(1.dp).background(p.line))
+                SecretRule(Icons.Rounded.PhonelinkErase, "Telefonda saklanmaz", "Mesajlar telefonun hafızasına yazılmaz")
+            }
+            Spacer(Modifier.height(18.dp))
+            PrimaryButton("Anladım", onClick = onClose, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(4.dp))
+            Box(
+                Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(14.dp)).clickable(onClick = onTurnOff),
+                contentAlignment = Alignment.Center
+            ) { Text("Gizli sohbeti kapat", color = p.danger, fontWeight = FontWeight.Bold, fontSize = 14.sp) }
+        }
+    }
+}
+
+@Composable
+private fun SecretRule(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, body: String) {
+    val p = LocalPeyk.current
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(p.tealSoft), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = p.teal, modifier = Modifier.size(18.dp))
+        }
+        Spacer(Modifier.width(14.dp))
+        Column {
+            Text(title, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = p.text)
+            Text(body, fontSize = 12.sp, color = p.muted)
+        }
+    }
 }

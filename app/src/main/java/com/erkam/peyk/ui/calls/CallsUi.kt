@@ -109,6 +109,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.time.OffsetDateTime
+import com.erkam.peyk.util.friendly
 
 @Composable
 fun CallsTab(nav: Nav, inbox: InboxViewModel) {
@@ -266,7 +267,7 @@ fun CallsTab(nav: Nav, inbox: InboxViewModel) {
             scope.launch {
                 runCatching { val call = Repo.startCall(c.id, video, at); Repo.rsvp(call.id, true) }
                     .onSuccess { toast(ctx, "Arama planlandı"); reload++ }
-                    .onFailure { toast(ctx, "Planlanamadı") }
+                    .onFailure { toast(ctx, it.friendly("Planlanamadı.")) }
             }
         }
     }

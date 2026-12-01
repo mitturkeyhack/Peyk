@@ -79,6 +79,7 @@ import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
+import com.erkam.peyk.util.friendly
 
 @Composable
 fun NewChatScreen(nav: Nav, groupMode: Boolean, secret: Boolean) {
@@ -133,7 +134,7 @@ fun NewChatScreen(nav: Nav, groupMode: Boolean, secret: Boolean) {
                                 val id = Repo.openDirect(pr.id)
                                 if (secret) Repo.setSecretMode(id, true)
                                 id
-                            }.onSuccess { nav.replaceWithChat(it) }.onFailure { toast(ctx, "Sohbet açılamadı") }
+                            }.onSuccess { nav.replaceWithChat(it) }.onFailure { toast(ctx, it.friendly("Sohbet açılamadı.")) }
                             busy = false
                         }
                     }.padding(horizontal = 20.dp, vertical = 8.dp),
@@ -160,7 +161,7 @@ fun NewChatScreen(nav: Nav, groupMode: Boolean, secret: Boolean) {
                 scope.launch {
                     busy = true
                     runCatching { Repo.createGroup(title.trim(), picked.map { it.id }) }
-                        .onSuccess { nav.replaceWithChat(it) }.onFailure { toast(ctx, "Grup oluşturulamadı") }
+                        .onSuccess { nav.replaceWithChat(it) }.onFailure { toast(ctx, it.friendly("Grup oluşturulamadı.")) }
                     busy = false
                 }
             }
@@ -336,7 +337,7 @@ fun AssistantScreen(nav: Nav) {
                 val idx = history.size - 1
                 scope.launch {
                     busy = true
-                    val a = Repo.ai("ask", mapOf("prompt" to q)).getOrElse { "Şu an cevap veremiyorum. (${it.message ?: "yapay zekâ ayarlı değil"})" }
+                    val a = Repo.ai("ask", mapOf("prompt" to q)).getOrElse { it.friendly("Şu an cevap veremiyorum. Biraz sonra tekrar dene.") }
                     history[idx] = q to a
                     busy = false
                 }

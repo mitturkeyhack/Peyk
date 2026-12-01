@@ -49,3 +49,28 @@ fun openUrl(c: Context, url: String, mime: String? = null) {
 }
 
 fun toast(c: Context, text: String) = Toast.makeText(c, text, Toast.LENGTH_SHORT).show()
+
+/** İnternet yokken gösterilen tek, sade mesaj (sunucu adı / teknik hata yazılmaz). */
+const val NO_INTERNET = "İnternet yok. Bağlanınca tekrar dene."
+
+/** Hata internet kesintisinden mi geliyor? (DNS, bağlantı, zaman aşımı) */
+fun Throwable.isNetwork(): Boolean {
+    var t: Throwable? = this
+    var depth = 0
+    while (t != null && depth < 8) {
+        if (t is java.io.IOException) return true
+        val n = t::class.java.name
+        if (n.contains("HttpRequestException") || n.contains("Timeout") || n.contains("UnresolvedAddress")) return true
+        val m = t.message ?: ""
+        if (listOf("Unable to resolve host", "Failed to connect", "Network is unreachable", "No address associated", "timed out", "timeout")
+                .any { m.contains(it, ignoreCase = true) }) return true
+        t = t.cause; depth++
+    }
+    return false
+}
+
+/** Kullanıcıya gösterilecek hata: internet yoksa NO_INTERNET, değilse verilen sade metin. Ayrıntı sadece loga yazılır. */
+fun Throwable.friendly(fallback: String): String {
+    android.util.Log.w("Peyk", fallback, this)
+    return if (isNetwork()) NO_INTERNET else fallback
+}

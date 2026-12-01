@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Mail
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -69,6 +71,8 @@ import io.github.jan.supabase.auth.providers.builtin.OTP
 import kotlinx.coroutines.launch
 import java.security.MessageDigest
 import java.util.UUID
+import com.erkam.peyk.util.friendly
+import com.erkam.peyk.util.NO_INTERNET
 
 @Composable
 fun peykFieldColors() = LocalPeyk.current.let { p ->
@@ -109,7 +113,7 @@ fun LoginScreen() {
                     .clickable(enabled = !busy) {
                         scope.launch {
                             busy = true; error = null
-                            runCatching { googleSignIn(ctx as Activity) }.onFailure { error = "Google ile giriş yapılamadı: ${it.message ?: ""}" }
+                            runCatching { googleSignIn(ctx as Activity) }.onFailure { error = it.friendly("Google ile giriş yapılamadı. Tekrar dene.") }
                             busy = false
                         }
                     },
@@ -136,16 +140,17 @@ fun LoginScreen() {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                 modifier = Modifier.fillMaxWidth()
             )
+            if (error == NO_INTERNET) { Spacer(Modifier.height(14.dp)); NoInternetCard("Kodu gönderebilmek için internete bağlan, sonra tekrar dene.") }
             Spacer(Modifier.height(14.dp))
             PrimaryButton(
-                "Kod gönder", enabled = !busy && email.contains("@") && email.contains("."),
+                if (error == NO_INTERNET) "Tekrar dene" else "Kod gönder", enabled = !busy && email.contains("@") && email.contains("."),
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
                     scope.launch {
                         busy = true; error = null
                         runCatching { Backend.client.auth.signInWith(OTP) { this.email = email } }
                             .onSuccess { codeSent = true }
-                            .onFailure { error = "Kod gönderilemedi: ${it.message ?: ""}" }
+                            .onFailure { error = it.friendly("Kod gönderilemedi. E-posta adresini kontrol edip tekrar dene.") }
                         busy = false
                     }
                 }
@@ -166,7 +171,7 @@ fun LoginScreen() {
                     scope.launch {
                         busy = true; error = null
                         runCatching { Backend.client.auth.verifyEmailOtp(type = OtpType.Email.EMAIL, email = email, token = code) }
-                            .onFailure { error = "Kod hatalı ya da süresi dolmuş." }
+                            .onFailure { error = it.friendly("Kod hatalı ya da süresi dolmuş.") }
                         busy = false
                     }
                 }
@@ -177,7 +182,39 @@ fun LoginScreen() {
             )
         }
         if (busy) { Spacer(Modifier.height(20.dp)); CircularProgressIndicator(color = p.primary, modifier = Modifier.align(Alignment.CenterHorizontally)) }
-        error?.let { Spacer(Modifier.height(16.dp)); Text(it, color = p.danger, fontSize = 14.sp) }
+        error?.let {
+            Spacer(Modifier.height(16.dp))
+            when {
+                it == NO_INTERNET && !codeSent -> Unit // yukarıda, düğmenin üstünde gösteriliyor
+                it == NO_INTERNET -> NoInternetCard("İnternete bağlanınca tekrar dene.")
+                else -> Text(it, color = p.danger, fontSize = 14.sp)
+            }
+        }
+    }
+}
+
+/** İnternet yokken çıkan sarı uyarı kartı (sunucu adı ya da teknik hata yazmaz) */
+@Composable
+fun NoInternetCard(body: String) {
+    val p = LocalPeyk.current
+    val bg = if (p.isDark) Color(0xFF2B2414) else Color(0xFFFDF3DC)
+    val borderC = if (p.isDark) Color(0xFF4A3A14) else Color(0xFFF1D9A0)
+    val tileBg = if (p.isDark) Color(0xFF3A2F12) else Color(0xFFFBE6B5)
+    val title = if (p.isDark) Color(0xFFF3C25B) else Color(0xFF7A4B00)
+    val text = if (p.isDark) Color(0xFFE6DCC4) else Color(0xFF5A4A28)
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(bg)
+            .border(1.dp, borderC, RoundedCornerShape(16.dp)).padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(tileBg), contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.WifiOff, null, tint = title, modifier = Modifier.size(19.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column {
+            Text("İnternet bağlantısı yok", color = title, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Text(body, color = text, fontSize = 13.sp, lineHeight = 18.sp)
+        }
     }
 }
 
@@ -226,7 +263,7 @@ fun SetupProfileScreen(onDone: () -> Unit) {
         if (uri != null) scope.launch {
             busy = true
             runCatching { avatarPath = Repo.uploadAvatar(readImageBytes(ctx, uri, 512)) }
-                .onFailure { error = "Fotoğraf yüklenemedi" }
+                .onFailure { error = it.friendly("Fotoğraf yüklenemedi.") }
             busy = false
         }
     }
@@ -267,7 +304,7 @@ fun SetupProfileScreen(onDone: () -> Unit) {
                     if (!Repo.usernameFree(username)) { error = "Bu kullanıcı adı alınmış."; busy = false; return@launch }
                     runCatching { Repo.updateMe(displayName = name.trim(), username = username) }
                         .onSuccess { onDone() }
-                        .onFailure { error = "Kaydedilemedi: ${it.message ?: ""}" }
+                        .onFailure { error = it.friendly("Kaydedilemedi. Tekrar dene.") }
                     busy = false
                 }
             }
