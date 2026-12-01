@@ -23,7 +23,7 @@ if [ -n "${TEST_SEED:-}" ]; then
     adb shell am start -a android.intent.action.VIEW -d "'peyk://login#access_token=$AT&refresh_token=$RT&expires_in=3600&token_type=bearer&type=magiclink'" $PKG
     shot 02-sohbetler 10
     ui tap "Test Veli"; shot 03-sohbet 6
-    ui tap "Mesaj yaz"; adb shell input text "Emulator%stesti"; ui tap "Gönder"; shot 04-geri-al 1
+    ui tap "Mesaj yaz"; adb shell input text "Emulator%stesti"; ui tap "Gönder (basılı"; shot 04-geri-al 1
     shot 05-gonderildi 7
     ui long "Emulator testi"; shot 06-mesaj-islemleri 3
     adb shell input keyevent 4; sleep 2; ui tap "Geri"; shot 07-geri-donus 3
@@ -47,7 +47,7 @@ if [ -n "${TEST_SEED:-}" ]; then
     adb shell am start -n $PKG/.MainActivity
     shot 14-internetsiz-acilis 10
     ui tap "Test Veli"; shot 15-internetsiz-sohbet 5
-    ui tap "Mesaj yaz"; adb shell input text "Internetsiz"; ui tap "Gönder"; shot 16-internetsiz-gonder 1
+    ui tap "Mesaj yaz"; adb shell input text "Internetsiz"; ui tap "Gönder (basılı"; shot 16-internetsiz-gonder 1
     adb shell input keyevent 4; sleep 1; adb shell input keyevent 4; sleep 1
     adb shell settings put global auto_time 1
     adb shell svc wifi enable; adb shell svc data enable

@@ -313,7 +313,8 @@ fun ChatScreen(conv: String, nav: Nav) {
                             val replied = m.replyTo?.let { id -> visible.firstOrNull { it.id == id } }
                             val readers = if (mine) reads.filter { (uid, t) -> uid != me && m.time?.let { !t.isBefore(it) } == true }.keys else emptySet()
                             // Çift gri tik: diğer herkesin telefonuna ulaştı (okuyan da almıştır)
-                            val others = members.map { it.userId }.filter { it != me }
+                            // Üye listesi internetsiz gelmez: o zaman telefonda saklanan tik bilgisindeki kişiler
+                            val others = (members.map { it.userId }.ifEmpty { delivered.keys.toList() }).filter { it != me }
                             // Bilgi henüz yüklenmediyse (ör. internetsiz açılış) eski davranış: çift tik
                             val unknown = others.isEmpty() || delivered.isEmpty()
                             val reached = mine && (unknown || others.all { uid ->
