@@ -50,11 +50,9 @@ fun openUrl(c: Context, url: String, mime: String? = null) {
 
 fun toast(c: Context, text: String) = Toast.makeText(c, text, Toast.LENGTH_SHORT).show()
 
-/** Telefonun şu an internet bağlantısı var mı? */
+/** Telefon hiçbir ağa bağlı değilse false (Wi-Fi ve mobil veri kapalı). Emin olunamazsa true: gönderim engellenmesin. */
 fun isOnline(c: Context): Boolean = runCatching {
-    val cm = c.getSystemService(android.net.ConnectivityManager::class.java)
-    val caps = cm.getNetworkCapabilities(cm.activeNetwork)
-    caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    c.getSystemService(android.net.ConnectivityManager::class.java).activeNetwork != null
 }.getOrDefault(true)
 
 /** İnternet yokken gösterilen tek, sade mesaj (sunucu adı / teknik hata yazılmaz). */
