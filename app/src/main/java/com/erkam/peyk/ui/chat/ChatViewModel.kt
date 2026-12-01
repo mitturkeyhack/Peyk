@@ -74,6 +74,9 @@ class ChatViewModel(val conv: String) : ViewModel() {
     val pending: StateFlow<List<Pending>> = _pending.asStateFlow()
     private val _reads = MutableStateFlow<Map<String, OffsetDateTime>>(emptyMap())
     val reads: StateFlow<Map<String, OffsetDateTime>> = _reads.asStateFlow()
+    /** Kimin telefonuna hangi ana kadar mesaj ulaştı (çift gri tik) */
+    private val _delivered = MutableStateFlow<Map<String, OffsetDateTime>>(emptyMap())
+    val delivered: StateFlow<Map<String, OffsetDateTime>> = _delivered.asStateFlow()
     private val _options = MutableStateFlow<Map<String, List<PollOption>>>(emptyMap())
     val options: StateFlow<Map<String, List<PollOption>>> = _options.asStateFlow()
     private val _votes = MutableStateFlow<Map<String, List<PollVote>>>(emptyMap())
@@ -120,7 +123,7 @@ class ChatViewModel(val conv: String) : ViewModel() {
     private suspend fun load() = coroutineScope {
         // Üç iş aynı anda: bilgi + üyeler, mesajlar, okunma bilgisi
         val meta = async { runCatching { loadMeta() } }
-        val reads = async { runCatching { refreshReads() } }
+        val reads = async { runCatching { refreshReads(); refreshDeliveries() } }
         val msgs = runCatching { Repo.messages(conv).reversed() }
         msgs.onSuccess { list ->
             _messages.update { cur ->
@@ -163,6 +166,7 @@ class ChatViewModel(val conv: String) : ViewModel() {
             .onSuccess { fresh ->
                 if (fresh.isNotEmpty()) _messages.update { (it + fresh).distinctBy { m -> m.id }.sortedBy { m -> m.createdAt } }
                 refreshReads()
+                refreshDeliveries()
                 if (PeykApp.foreground && PeykApp.openConversation == conv) Repo.markRead(conv)
             }
     }
@@ -190,6 +194,10 @@ class ChatViewModel(val conv: String) : ViewModel() {
         _votes.update { it + ids.associateWith { id -> votes[id] ?: emptyList() } }
     }
 
+    private suspend fun refreshDeliveries() {
+        _delivered.value = Repo.deliveries(conv).mapNotNull { d -> d.time?.let { d.userId to it } }.toMap()
+    }
+
     private suspend fun refreshReads() {
         _reads.value = Repo.reads(conv).mapNotNull { r -> r.time?.let { r.userId to it } }.toMap()
     }
@@ -206,6 +214,10 @@ class ChatViewModel(val conv: String) : ViewModel() {
                 table = "member_reads"
                 filter("conversation_id", FilterOperator.EQ, conv)
             }
+            val deliveryFlow = ch.postgresChangeFlow<PostgresAction>(schema = "public") {
+                table = "member_deliveries"
+                filter("conversation_id", FilterOperator.EQ, conv)
+            }
             val voteFlow = ch.postgresChangeFlow<PostgresAction>(schema = "public") { table = "poll_votes" }
             val typingFlow = ch.broadcastFlow<JsonObject>(event = "typing")
             ch.subscribe()
@@ -219,6 +231,7 @@ class ChatViewModel(val conv: String) : ViewModel() {
                             if (m.senderId != me) {
                                 m.senderId?.let { s -> _typing.update { it - s } }
                                 if (PeykApp.foreground && PeykApp.openConversation == conv) Repo.markRead(conv)
+                                else Repo.markDelivered(conv)
                             }
                         }
                         is PostgresAction.Update -> {
@@ -234,6 +247,7 @@ class ChatViewModel(val conv: String) : ViewModel() {
                 }
             }
             viewModelScope.launch { readFlow.collect { refreshReads() } }
+            viewModelScope.launch { deliveryFlow.collect { refreshDeliveries() } }
             viewModelScope.launch {
                 voteFlow.collect {
                     val ids = _messages.value.filter { it.kind == "poll" }.map { it.id }

@@ -25,6 +25,7 @@ import com.erkam.peyk.data.Backend
 import com.erkam.peyk.data.NewMessage
 import com.erkam.peyk.data.Repo
 import com.google.firebase.FirebaseApp
+import io.github.jan.supabase.auth.auth
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -47,6 +48,16 @@ object Push {
 }
 
 class PeykMessagingService : FirebaseMessagingService() {
+    /** Uygulama kapalıyken de oturum yüklendikten sonra sunucuya "bu telefona ulaştı" de */
+    private fun reached(block: suspend () -> Unit) {
+        PeykApp.appScope.launch {
+            runCatching {
+                kotlinx.coroutines.withTimeout(15_000) { Backend.client.auth.awaitInitialization() }
+                block()
+            }
+        }
+    }
+
     override fun onNewToken(token: String) {
         PeykApp.appScope.launch { Repo.registerDevice(token) }
     }
@@ -54,13 +65,20 @@ class PeykMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         val d = message.data
         when (d["type"]) {
-            "call" -> Notifier.incomingCall(
-                this, callId = d["call_id"] ?: return, title = d["title"] ?: "Peyk",
-                video = d["video"] == "true", conversationId = d["conversation_id"] ?: ""
-            )
+            "call" -> {
+                val callId = d["call_id"] ?: return
+                Notifier.incomingCall(
+                    this, callId = callId, title = d["title"] ?: "Peyk",
+                    video = d["video"] == "true", conversationId = d["conversation_id"] ?: ""
+                )
+                reached { Repo.markCallRinging(callId) }
+            }
             "call_end" -> Notifier.cancelCall(this, d["call_id"] ?: return)
+            // Sessize alınmış sohbet: bildirim yok, sadece "iletildi" bilgisini gönder
+            "sync" -> d["conversation_id"]?.let { conv -> reached { Repo.markDelivered(conv) } }
             else -> {
                 val conv = d["conversation_id"] ?: return
+                reached { Repo.markDelivered(conv) }
                 if (PeykApp.foreground && PeykApp.openConversation == conv) return
                 Notifier.message(
                     this, conversationId = conv, title = d["title"] ?: "Peyk", sender = d["sender"] ?: "",

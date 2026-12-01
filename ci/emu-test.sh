@@ -37,6 +37,21 @@ if [ -n "${TEST_SEED:-}" ]; then
     adb shell input keyevent 4; shot 11-profile-donus 3
     ui tap "Sohbetler"; sleep 2; ui tap "Menü"; shot 12-menu 3
     adb shell input keyevent 4
+    # --- İnternetsiz açılış: oturum süresi dolmuş + internet yok ---
+    adb shell svc wifi disable; adb shell svc data disable
+    adb shell am force-stop $PKG
+    adb root >/dev/null 2>&1; sleep 3
+    adb shell settings put global auto_time 0
+    NEWT=$(date -u -d '+2 hours' +%m%d%H%M%Y.%S)
+    adb shell "TZ=UTC date $NEWT" || echo "UYARI: saat ileri alınamadı" >> $OUT/uyarilar.txt
+    adb shell am start -n $PKG/.MainActivity
+    shot 14-internetsiz-acilis 10
+    ui tap "Test Veli"; shot 15-internetsiz-sohbet 5
+    ui tap "Mesaj yaz"; adb shell input text "Internetsiz"; ui tap "Gönder"; shot 16-internetsiz-gonder 1
+    adb shell input keyevent 4; sleep 1; adb shell input keyevent 4; sleep 1
+    adb shell settings put global auto_time 1
+    adb shell svc wifi enable; adb shell svc data enable
+    shot 17-internet-dondu 15
   else
     echo "Test hesabıyla giriş yapılamadı: $RESP" >> $OUT/uyarilar.txt
   fi

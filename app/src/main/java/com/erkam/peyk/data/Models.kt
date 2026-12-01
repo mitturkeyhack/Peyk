@@ -88,6 +88,15 @@ data class MemberWithProfile(
 )
 
 @Serializable
+data class MemberDelivery(
+    @SerialName("conversation_id") val conversationId: String,
+    @SerialName("user_id") val userId: String,
+    @SerialName("last_delivered_at") val lastDeliveredAt: String,
+) {
+    val time: OffsetDateTime? get() = runCatching { OffsetDateTime.parse(lastDeliveredAt) }.getOrNull()
+}
+
+@Serializable
 data class MemberRead(
     @SerialName("conversation_id") val conversationId: String,
     @SerialName("user_id") val userId: String,
@@ -123,6 +132,7 @@ data class Call(
     @SerialName("started_at") val startedAt: String? = null,
     @SerialName("ended_at") val endedAt: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("rang_at") val rangAt: String? = null,
 ) {
     val time: OffsetDateTime? get() = createdAt?.let { runCatching { OffsetDateTime.parse(it) }.getOrNull() }
     val scheduledTime: OffsetDateTime? get() = scheduledFor?.let { runCatching { OffsetDateTime.parse(it) }.getOrNull() }

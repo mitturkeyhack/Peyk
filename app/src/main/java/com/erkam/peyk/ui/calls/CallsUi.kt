@@ -336,7 +336,10 @@ fun CallScreen(s: CallUi) {
                 val status = when {
                     s.error != null -> "Bağlantı yok"
                     !s.connected -> "Bağlanıyor…"
-                    s.participants.size <= 1 -> "Çalıyor…"
+                    // Karşı telefon aramayı alınca "Çalıyor", o zamana kadar "Aranıyor"
+                    s.participants.size <= 1 && s.call.startedBy == com.erkam.peyk.data.Backend.myId ->
+                        if (s.call.rangAt != null) "Çalıyor…" else "Aranıyor…"
+                    s.participants.size <= 1 -> "Bağlanıyor…"
                     else -> "${s.participants.size} kişi · ${durationText(now - s.startedAt)}"
                 }
                 Text(status, color = Color(0xFFA9B0C0), fontSize = 13.sp)

@@ -45,6 +45,8 @@ class PeykApp : Application() {
                 override fun onAvailable(network: Network) { if (lost) { lost = false; requestResync() } }
             })
         }
+        // Öne gelince / internet dönünce: bekleyen mesajlar bu telefona ulaştı say
+        appScope.launch { resync.collect { Repo.markDelivered() } }
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             private var job: Job? = null
             private var started = false
@@ -117,6 +119,11 @@ object Prefs {
         _theme.value = sp.getString("theme", "system") ?: "system"
         _hidden.value = sp.getStringSet("hidden", emptySet()) ?: emptySet()
     }
+
+    /** Son giriş yapan kişinin kimliği: internetsiz açılışta oturum yenilenemezse bununla devam edilir */
+    var lastUid: String?
+        get() = if (::sp.isInitialized) sp.getString("last_uid", null) else null
+        set(v) { if (::sp.isInitialized) { if (v == null) sp.edit().remove("last_uid").apply() else sp.edit().putString("last_uid", v).apply() } }
 
     /** Profil kurulumu bitti mi? (açılışta internet beklememek için hatırlanır) */
     fun profileReady(uid: String): Boolean = sp.getBoolean("ready_$uid", false)

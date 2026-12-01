@@ -174,6 +174,7 @@ fun ChatScreen(conv: String, nav: Nav) {
     val messages by vm.messages.collectAsState()
     val pending by vm.pending.collectAsState()
     val reads by vm.reads.collectAsState()
+    val delivered by vm.delivered.collectAsState()
     val options by vm.options.collectAsState()
     val votes by vm.votes.collectAsState()
     val typing by vm.typing.collectAsState()
@@ -311,12 +312,20 @@ fun ChatScreen(conv: String, nav: Nav) {
                             val mine = m.senderId == me
                             val replied = m.replyTo?.let { id -> visible.firstOrNull { it.id == id } }
                             val readers = if (mine) reads.filter { (uid, t) -> uid != me && m.time?.let { !t.isBefore(it) } == true }.keys else emptySet()
+                            // Çift gri tik: diğer herkesin telefonuna ulaştı (okuyan da almıştır)
+                            val others = members.map { it.userId }.filter { it != me }
+                            // Bilgi henüz yüklenmediyse (ör. internetsiz açılış) eski davranış: çift tik
+                            val unknown = others.isEmpty() || delivered.isEmpty()
+                            val reached = mine && (unknown || others.all { uid ->
+                                uid in readers || (delivered[uid]?.let { t -> m.time?.let { !t.isBefore(it) } } == true)
+                            })
                             MessageBubble(
                                 m = m, mine = mine, group = info.isGroup, showName = row.showName,
                                 senderName = nameOf(m.senderId), senderColorSeed = m.senderId ?: "",
                                 replied = replied, repliedName = replied?.let { nameOf(it.senderId) },
                                 selected = selected?.id == m.id,
                                 readByAll = mine && !info.isGroup && readers.isNotEmpty(),
+                                delivered = reached,
                                 seenCount = if (info.isGroup) readers.size else 0,
                                 pollOptions = options[m.id] ?: emptyList(), pollVotes = votes[m.id] ?: emptyList(), me = me,
                                 onVote = { vm.vote(m.id, it) },
@@ -407,6 +416,8 @@ fun ChatScreen(conv: String, nav: Nav) {
             onValue = { input = it; vm.onTyping(); if (it.text.isBlank()) mentions.clear() },
             onAttach = { showAttach = true },
             onSend = {
+                // İnternet yokken mesaj gitmez; yazılan metin kutuda kalsın
+                if (!com.erkam.peyk.util.isOnline(ctx)) { com.erkam.peyk.util.toast(ctx, com.erkam.peyk.util.NO_INTERNET); return@Composer }
                 val text = input.text
                 if (editing != null) { vm.edit(editing!!.id, text.trim()); editing = null }
                 else vm.send(text, replyTo?.id, mentions.toList(), silentMention)
@@ -535,7 +546,7 @@ private fun replaceMention(v: TextFieldValue, name: String): TextFieldValue {
 @Composable
 fun MessageBubble(
     m: Message, mine: Boolean, group: Boolean, showName: Boolean, senderName: String, senderColorSeed: String,
-    replied: Message?, repliedName: String?, selected: Boolean, readByAll: Boolean, seenCount: Int,
+    replied: Message?, repliedName: String?, selected: Boolean, readByAll: Boolean, seenCount: Int, delivered: Boolean = true,
     pollOptions: List<PollOption>, pollVotes: List<PollVote>, me: String,
     onVote: (String) -> Unit, onLong: () -> Unit, onTranscribe: () -> Unit, mentionNames: Map<String, String>,
 ) {
@@ -603,9 +614,13 @@ fun MessageBubble(
                     Spacer(Modifier.width(3.dp))
                     if (group) {
                         if (seenCount > 0) Text("· Görüldü $seenCount", color = metaColor, fontSize = 11.sp)
-                        else Icon(Icons.Rounded.Done, null, tint = metaColor, modifier = Modifier.size(14.dp))
-                    } else {
-                        Icon(Icons.Rounded.DoneAll, if (readByAll) "Okundu" else "İletildi", tint = if (readByAll) Color(0xFF9DE7FF) else metaColor, modifier = Modifier.size(15.dp))
+                        else if (delivered) Icon(Icons.Rounded.DoneAll, "İletildi", tint = metaColor, modifier = Modifier.size(15.dp))
+                        else Icon(Icons.Rounded.Done, "Gönderildi", tint = metaColor, modifier = Modifier.size(14.dp))
+                    } else when {
+                        // Tek tik: sunucuda. Çift gri: karşı telefona ulaştı. Çift mavi: okundu.
+                        readByAll -> Icon(Icons.Rounded.DoneAll, "Okundu", tint = Color(0xFF9DE7FF), modifier = Modifier.size(15.dp))
+                        delivered -> Icon(Icons.Rounded.DoneAll, "İletildi", tint = metaColor, modifier = Modifier.size(15.dp))
+                        else -> Icon(Icons.Rounded.Done, "Gönderildi", tint = metaColor, modifier = Modifier.size(14.dp))
                     }
                 }
             }

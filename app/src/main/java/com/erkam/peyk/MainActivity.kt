@@ -86,41 +86,53 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun Root(pendingIntent: MutableStateFlow<Intent?>) {
-    val p = LocalPeyk.current
     val status by Backend.client.auth.sessionStatus.collectAsState()
     // Daha önce profil kurulduysa internet beklemeden doğrudan uygulamayı aç
     var profileReady by remember { mutableStateOf<Boolean?>(Backend.myId?.let { if (Prefs.profileReady(it)) true else null }) }
+    val setReady: (Boolean) -> Unit = { r -> profileReady = r; Backend.myId?.let { Prefs.setProfileReady(it, r) } }
+    // İnternet yokken oturum yenilenemez (Initializing / RefreshFailure); daha önce giriş yapıldıysa
+    // telefondaki sohbetlerle uygulama yine açılır. Sadece gerçekten çıkış yapılmışsa giriş ekranı.
+    val known = Prefs.lastUid != null
+    val signedIn = when (status) {
+        is SessionStatus.Authenticated -> true
+        is SessionStatus.NotAuthenticated -> false
+        else -> known && profileReady == true
+    }
 
-    when (status) {
-        is SessionStatus.Initializing -> Splash()
-        is SessionStatus.NotAuthenticated -> { profileReady = null; LoginScreen() }
-        is SessionStatus.RefreshFailure -> if (Backend.myId != null) Main(pendingIntent, profileReady ?: Backend.myId?.let { Prefs.profileReady(it) }?.takeIf { it }) {
-            profileReady = it; Backend.myId?.let { uid -> Prefs.setProfileReady(uid, it) }
-        } else LoginScreen()
-        is SessionStatus.Authenticated -> {
-            val setReady: (Boolean) -> Unit = { r -> profileReady = r; Backend.myId?.let { Prefs.setProfileReady(it, r) } }
-            LaunchedEffect(Backend.myId) {
-                val uid = Backend.myId
-                if (uid != null && Prefs.profileReady(uid)) profileReady = true
-                CallWatcher.start()
-                Push.refreshToken()
-                // Profil bilgisini arka planda doğrula; internet yoksa önceki durumu koru
-                var tries = 0
-                while (true) {
-                    val r = Repo.meResult()
-                    if (r.isSuccess) {
-                        val ready = r.getOrNull()?.username != null
-                        profileReady = ready
-                        if (uid != null) Prefs.setProfileReady(uid, ready)
-                        break
+    when {
+        status is SessionStatus.NotAuthenticated -> {
+            LaunchedEffect(Unit) { Prefs.lastUid = null }
+            profileReady = null
+            LoginScreen()
+        }
+        signedIn -> {
+            if (status is SessionStatus.Authenticated) {
+                LaunchedEffect(Backend.myId) {
+                    val uid = Backend.myId
+                    if (uid != null && Prefs.profileReady(uid)) profileReady = true
+                    CallWatcher.start()
+                    Push.refreshToken()
+                    Repo.markDelivered()
+                    // Profil bilgisini arka planda doğrula; internet yoksa önceki durumu koru
+                    var tries = 0
+                    while (true) {
+                        val r = Repo.meResult()
+                        if (r.isSuccess) {
+                            val ready = r.getOrNull()?.username != null
+                            profileReady = ready
+                            if (uid != null) Prefs.setProfileReady(uid, ready)
+                            break
+                        }
+                        if (profileReady == true) break
+                        tries++
+                        kotlinx.coroutines.delay(minOf(8000L, 1000L * tries))
                     }
-                    if (profileReady == true) break
-                    tries++
-                    kotlinx.coroutines.delay(minOf(8000L, 1000L * tries))
                 }
             }
             Main(pendingIntent, profileReady, setReady)
         }
+        status is SessionStatus.RefreshFailure && Backend.myId == null -> LoginScreen()
+        else -> Splash()
     }
 }
 

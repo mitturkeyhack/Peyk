@@ -61,13 +61,13 @@ Deno.serve(async (req) => {
     const { data: members } = await admin.from("conversation_members").select("user_id, muted_until").eq("conversation_id", m.conversation_id);
     const sender = m.sender_id ? (await admin.from("profiles").select("display_name").eq("id", m.sender_id).single()).data?.display_name ?? "Biri" : "Peyk Asistan";
     const now = Date.now();
-    const loud: string[] = [], quiet: string[] = [];
+    const loud: string[] = [], quiet: string[] = [], sync: string[] = [];
     for (const mem of members ?? []) {
       if (mem.user_id === m.sender_id) continue;
       const mentioned = (m.mentions ?? []).includes(mem.user_id);
       const muted = mem.muted_until && new Date(mem.muted_until).getTime() > now;
       if (mentioned && m.silent_mention) quiet.push(mem.user_id);
-      else if (muted && !mentioned) continue;
+      else if (muted && !mentioned) sync.push(mem.user_id); // bildirim yok, sadece "iletildi" için sessiz uyandırma
       else loud.push(mem.user_id);
     }
     const base = {
@@ -76,6 +76,7 @@ Deno.serve(async (req) => {
     };
     await sendTo(loud, { ...base, silent: "false" }, sa);
     await sendTo(quiet, { ...base, silent: "true" }, sa);
+    await sendTo(sync, { type: "sync", conversation_id: m.conversation_id }, sa);
   }
 
   if (table === "calls") {

@@ -137,7 +137,17 @@ class InboxViewModel : ViewModel() {
                 val reads = ch.postgresChangeFlow<PostgresAction>(schema = "public") { table = "member_reads" }
                 val members = ch.postgresChangeFlow<PostgresAction>(schema = "public") { table = "conversation_members" }
                 ch.subscribe()
-                launch { msgs.collect { soon() } }
+                launch {
+                    msgs.collect { a ->
+                        soon()
+                        // Yeni mesaj bu telefona ulaştı: gönderen çift gri tik görsün
+                        if (a is PostgresAction.Insert) {
+                            val conv = a.record["conversation_id"]?.toString()?.trim('"')
+                            val sender = a.record["sender_id"]?.toString()?.trim('"')
+                            if (conv != null && sender != Backend.myId) Repo.markDelivered(conv)
+                        }
+                    }
+                }
                 launch { reads.collect { soon() } }
                 launch { members.collect { soon() } }
             }

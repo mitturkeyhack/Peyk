@@ -47,7 +47,9 @@ object Backend {
 
     val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
-    val myId: String? get() = client.auth.currentUserOrNull()?.id
+    /** Giriş yapan kişi. İnternet yokken oturum yenilenemese de son bilinen kimlikle uygulama açılır. */
+    val myId: String? get() = client.auth.currentUserOrNull()?.id?.also { if (it != com.erkam.peyk.Prefs.lastUid) com.erkam.peyk.Prefs.lastUid = it }
+        ?: com.erkam.peyk.Prefs.lastUid
 }
 
 /** Bütün veri işlemleri burada. */
@@ -240,6 +242,21 @@ object Repo {
 
     suspend fun markAllRead() {
         runCatching { db.rpc("mark_all_read") }
+    }
+
+    /** Mesajlar bu telefona ulaştı (çift gri tik). conv boşsa bütün sohbetler. */
+    suspend fun markDelivered(conv: String? = null) {
+        if (Backend.myId == null) return
+        runCatching { db.rpc("mark_delivered", buildJsonObject { if (conv != null) put("conv", conv) }) }
+    }
+
+    suspend fun deliveries(conv: String): List<MemberDelivery> = runCatching {
+        db.from("member_deliveries").select { filter { eq("conversation_id", conv) } }.decodeList<MemberDelivery>()
+    }.getOrDefault(emptyList())
+
+    /** Gelen arama bu telefonda çalmaya başladı (arayan "Çalıyor…" görür) */
+    suspend fun markCallRinging(callId: String) {
+        runCatching { db.rpc("mark_call_ringing", buildJsonObject { put("call", callId) }) }
     }
 
     suspend fun reads(conv: String): List<MemberRead> = runCatching {

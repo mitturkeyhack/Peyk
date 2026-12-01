@@ -111,9 +111,13 @@ object CallWatcher {
 
     suspend fun handle(c: Call) {
         val me = Backend.myId ?: return
+        // Kendi açtığım arama güncellendi (ör. karşı telefon çalmaya başladı)
+        CallManager.onCallUpdated(c)
         if (c.status == "ringing" && c.startedBy != me) {
             val fresh = c.time?.isAfter(OffsetDateTime.now().minusSeconds(50)) ?: true
             if (!fresh || CallManager.state.value?.call?.id == c.id) return
+            if (_incoming.value?.call?.id == c.id) return // aynı aramanın güncellemesi
+            Repo.markCallRinging(c.id)
             val title = titleFor(c)
             _incoming.value = IncomingCall(c, title)
             if (!PeykApp.foreground) Notifier.incomingCall(PeykApp.instance, c.id, title, c.video, c.conversationId)
@@ -182,6 +186,10 @@ object CallManager {
         }
     }
 
+    fun onCallUpdated(c: Call) {
+        _state.update { s -> if (s != null && s.call.id == c.id) s.copy(call = c) else s }
+    }
+
     fun answer(call: Call, title: String) {
         CallWatcher.clearIncoming()
         Notifier.cancelCall(PeykApp.instance, call.id)
@@ -219,6 +227,17 @@ object CallManager {
 
     private suspend fun join(call: Call, title: String, outgoing: Boolean) {
         _state.value = CallUi(call, title, cameraOn = call.video)
+        if (outgoing) {
+            // Canlı güncelleme kaçarsa diye: karşı telefon çaldı mı, birkaç saniyede bir bak
+            PeykApp.appScope.launch {
+                repeat(15) {
+                    delay(3000)
+                    val s = _state.value ?: return@launch
+                    if (s.call.id != call.id || s.call.rangAt != null || s.participants.size > 1) return@launch
+                    Repo.call(call.id)?.let { onCallUpdated(it) }
+                }
+            }
+        }
         val creds = Repo.callToken(call.id)
         if (creds == null) {
             _state.update { it?.copy(error = "Aramalar henüz ayarlanmadı. LiveKit anahtarları eklenince çalışacak.") }
@@ -279,7 +298,7 @@ object CallManager {
         }
     }
 
-    // Kalite ayarları: yankı/gürültü engelleme, 720p, zayıf internette kendini ayarlayan görüntü
+    // Kalite ayarları: yankı/gürültü engelleme, 540p (mobil internette takılmadan akıcı), zayıf internette kendini ayarlayan görüntü
     private fun roomOptions() = RoomOptions(
         adaptiveStream = true,
         dynacast = true,
@@ -287,23 +306,26 @@ object CallManager {
             noiseSuppression = true, echoCancellation = true, autoGainControl = true,
             highPassFilter = true, typingNoiseDetection = true,
         ),
-        videoTrackCaptureDefaults = LocalVideoTrackOptions(captureParams = VideoPreset169.H720.capture),
-        audioTrackPublishDefaults = AudioTrackPublishDefaults(audioBitrate = 32_000, dtx = true, red = true),
+        videoTrackCaptureDefaults = LocalVideoTrackOptions(captureParams = VideoPreset169.H540.capture),
+        // Konuşma için 48 kbps Opus; RED kayıp paketleri telafi eder. DTX kapalı: cümle başları kesilmesin.
+        audioTrackPublishDefaults = AudioTrackPublishDefaults(audioBitrate = 48_000, dtx = false, red = true),
         videoTrackPublishDefaults = VideoTrackPublishDefaults(
-            videoEncoding = VideoPreset169.H720.encoding,
+            videoEncoding = VideoPreset169.H540.encoding,
             simulcast = true,
             videoCodec = "vp8",
-            degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE,
+            // İnternet zayıflayınca hem netlik hem akıcılık dengeli düşsün (sadece bulanıklaşmasın)
+            degradationPreference = RtpParameters.DegradationPreference.BALANCED,
             simulcastLayers = listOf(VideoPreset169.H180, VideoPreset169.H360),
         ),
     )
 
-    // Ucuz telefonların donanım yankı engelleyicisi kötü çalışıyor; WebRTC'nin kendi engelleyicisini kullan.
+    // Telefonun kendi (donanım) yankı ve gürültü engelleyicisi varsa onu kullan: Samsung gibi telefonlarda
+    // yazılım engelleyicisinden çok daha temiz ses verir. Yoksa WebRTC'ninki devreye girer.
     private fun overrides() = LiveKitOverrides(
         audioOptions = AudioOptions(
             javaAudioDeviceModuleCustomizer = { b ->
-                b.setUseHardwareAcousticEchoCanceler(false)
-                b.setUseHardwareNoiseSuppressor(false)
+                b.setUseHardwareAcousticEchoCanceler(runCatching { android.media.audiofx.AcousticEchoCanceler.isAvailable() }.getOrDefault(false))
+                b.setUseHardwareNoiseSuppressor(runCatching { android.media.audiofx.NoiseSuppressor.isAvailable() }.getOrDefault(false))
             },
         ),
     )
