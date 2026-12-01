@@ -29,11 +29,13 @@ def find(label, tries=6):
     for _ in range(tries):
         root = dump()
         if root is not None:
-            for n in root.iter("node"):
-                t = (n.get("text") or "") + "|" + (n.get("content-desc") or "")
-                if label.lower() in t.lower():
-                    x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.get("bounds")))
-                    return (x1 + x2) // 2, (y1 + y2) // 2
+            # Önce birebir eşleşen (ör. "Gönder" düğmesi), yoksa içinde geçen ("Gönderildi" tikine takılmasın)
+            nodes = list(root.iter("node"))
+            exact = [n for n in nodes if label.lower() in ((n.get("text") or "").lower(), (n.get("content-desc") or "").lower())]
+            partial = [n for n in nodes if label.lower() in ((n.get("text") or "") + "|" + (n.get("content-desc") or "")).lower()]
+            for n in exact + partial:
+                x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.get("bounds")))
+                return (x1 + x2) // 2, (y1 + y2) // 2
             last = root
         time.sleep(1.5)
     try:
