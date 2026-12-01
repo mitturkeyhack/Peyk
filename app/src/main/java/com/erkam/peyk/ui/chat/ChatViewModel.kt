@@ -47,11 +47,14 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.add
 import java.io.File
+import kotlinx.serialization.builtins.serializer
 import java.time.OffsetDateTime
 import java.util.UUID
 import com.erkam.peyk.util.friendly
 
 data class Pending(val msg: NewMessage, val secondsLeft: Int)
+
+private val tickSer = kotlinx.serialization.builtins.MapSerializer(String.serializer(), String.serializer())
 
 data class ChatInfo(
     val kind: String = "direct",
@@ -107,6 +110,8 @@ class ChatViewModel(val conv: String) : ViewModel() {
         if (Repo.convCache[conv]?.secretMode != true) {
             val cached = Repo.cachedMessages(conv)
             if (cached.isNotEmpty()) { _messages.value = cached; _loading.value = false }
+            _delivered.value = loadTicks("dlv")
+            _reads.value = loadTicks("read")
         }
         PeykApp.openConversation = conv
         viewModelScope.launch { load() }
@@ -194,12 +199,27 @@ class ChatViewModel(val conv: String) : ViewModel() {
         _votes.update { it + ids.associateWith { id -> votes[id] ?: emptyList() } }
     }
 
+    // Tik bilgisi de telefonda saklanır: internetsiz açılışta tikler doğru görünsün
+    private fun tickCache(kind: String) = "ticks_${kind}_${Backend.myId}_$conv.json"
+    private fun loadTicks(kind: String): Map<String, OffsetDateTime> =
+        (com.erkam.peyk.data.LocalCache.read(tickCache(kind), tickSer) ?: emptyMap())
+            .mapNotNull { (k, v) -> runCatching { k to OffsetDateTime.parse(v) }.getOrNull() }.toMap()
+    private fun saveTicks(kind: String, map: Map<String, OffsetDateTime>) {
+        if (map.isNotEmpty() && !_info.value.secretMode) com.erkam.peyk.data.LocalCache.write(tickCache(kind), tickSer, map.mapValues { it.value.toString() })
+    }
+
     private suspend fun refreshDeliveries() {
-        _delivered.value = Repo.deliveries(conv).mapNotNull { d -> d.time?.let { d.userId to it } }.toMap()
+        val list = Repo.deliveries(conv)
+        if (list.isEmpty()) return // internet yoksa eldekini koru
+        _delivered.value = list.mapNotNull { d -> d.time?.let { d.userId to it } }.toMap()
+        saveTicks("dlv", _delivered.value)
     }
 
     private suspend fun refreshReads() {
-        _reads.value = Repo.reads(conv).mapNotNull { r -> r.time?.let { r.userId to it } }.toMap()
+        val list = Repo.reads(conv)
+        if (list.isEmpty() && _reads.value.isNotEmpty()) return
+        _reads.value = list.mapNotNull { r -> r.time?.let { r.userId to it } }.toMap()
+        saveTicks("read", _reads.value)
     }
 
     private suspend fun subscribe() {

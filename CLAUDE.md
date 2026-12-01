@@ -48,12 +48,15 @@ mitturkeyhack/Peyk (yerel: /home/claude/peyk; yerelde Android SDK yok → derlem
    ├─ call-token/index.ts         # LiveKit AccessToken (oda = calls.room)
    └─ push/index.ts               # FCM v1; x-peyk-secret doğrulaması; sessiz bahsetme/sessize alma ayrımı
 supabase/migrations/20261129_speed_and_digests.sql  # 3 indeks + digests tablosu
+supabase/migrations/20261201_delivery_ticks_and_call_ringing.sql  # member_deliveries, mark_delivered, calls.rang_at, mark_call_ringing
 Tasarım tuvali: claude.ai artifact 9819c70c-a6d1-453c-83ca-3ae4ffcd618c ("Peyk — Ön Tasarımlar"); yerel kopya /home/claude/peyk-design/project
 ```
 
 ## 3. Veri / Fonksiyon Şeması
-- **Tablolar:** `profiles` · `read_receipt_allow` (okundu izin listesi) · `devices` (FCM token) · `conversations` (direct_key, secret_mode) · `conversation_members` (muted, pinned) · `member_reads` · `messages` (kind: text/image/video/voice/poll/assistant; transcript; expires_at; sender_id null = asistan) · `scheduled_messages` · `poll_options`, `poll_votes` · `saved_messages` · `calls` (status: ringing/active/ended/missed/assistant) · `call_rsvps` · `call_notes` · `crash_logs` · `digests` ("Senin için" denemesinden kaldı; şu an kullanılmıyor, ileride işe yarar).
-- **RPC:** `open_direct`, `create_group`, `add_members`, `mark_read`, `mark_all_read`, `my_conversations`, `get_push_secret`.
+- **Tablolar:** `profiles` · `read_receipt_allow` (okundu izin listesi) · `devices` (FCM token) · `conversations` (direct_key, secret_mode) · `conversation_members` (muted, pinned) · `member_reads` · `member_deliveries` (iletildi = çift gri tik; herkes görür) · `messages` (kind: text/image/video/voice/poll/assistant; transcript; expires_at; sender_id null = asistan) · `scheduled_messages` · `poll_options`, `poll_votes` · `saved_messages` · `calls` (status: ringing/active/ended/missed/assistant; `rang_at` = aranan telefon çaldı) · `call_rsvps` · `call_notes` · `crash_logs` · `digests` ("Senin için" denemesinden kaldı; şu an kullanılmıyor, ileride işe yarar).
+- **RPC:** `open_direct`, `create_group`, `add_members`, `mark_read` (iletildi'yi de işaretler), `mark_all_read`, `mark_delivered(conv?)`, `mark_call_ringing(call)`, `my_conversations`, `get_push_secret`.
+- **Tikler:** tek tik = sunucuda; çift gri = karşı telefona ulaştı (FCM mesajı/`sync`, inbox realtime, öne gelme/internet dönüşü → `mark_delivered`); çift mavi (0xFF9DE7FF) = okundu. Grup: "Görüldü N", yoksa herkese ulaştıysa çift gri. Tik bilgisi telefonda önbellekte (`ticks_dlv|read_*`). push fonksiyonu sessize alınmış üyelere bildirimsiz `type=sync` gönderir.
+- **Oturum:** `Backend.myId` = oturumdaki kişi ya da `Prefs.lastUid` (internet yokken oturum yenilenemezse uygulama yine açılır; Root: Initializing/RefreshFailure + lastUid + profileReady → App). NotAuthenticated → lastUid silinir.
 - **Zamanlı işler:** `dispatch_scheduled` (her dk), `purge_expired` (5 dk). **Tetikleyiciler:** `messages_push`, `calls_push` → pg_net → `push` fonksiyonu (Vault: `peyk_push_secret`).
 - **Storage:** `media` (özel, imzalı URL), `avatars` (herkese açık).
 - **İstemci akışı:** Ekran → ViewModel → `Repo` (Backend.kt) → Supabase; Realtime (messages, member_reads, poll_votes, calls) + typing broadcast → UI günceller. `Repo.ai(action,args)` → `ai` fonksiyonu. Açılışta sohbet listesi ve mesajlar önce telefondaki önbellekten gelir, sonra internetten güncellenir; `PeykApp.resync` uygulama öne gelince/internet dönünce listeyi ve açık sohbeti tamamlar. `Repo.callToken` → `CallManager.join` (LiveKit).
@@ -76,7 +79,8 @@ Tasarım tuvali: claude.ai artifact 9819c70c-a6d1-453c-83ca-3ae4ffcd618c ("Peyk 
 - Kullanıcının Lifebox müziği kullanılmaz; tanıtım videosunda ElevenLabs ile üretilmiş özgün müzik var.
 
 ## 5. Mevcut Durum ve Sonraki Adım
-- **Durum:** Son sürüm **v1.0.24** (01.12.2026). Emülatör testi geçti (çökme yok). Tüm commitler push edildi.
+- **Durum:** Son sürüm **v1.0.26** (01.12.2026). Emülatör testi (internetsiz açılış dahil) geçti. Tüm commitler push edildi.
+- **v1.0.25–26 (kullanıcı istedi, 1 Aralık akşamı):** WhatsApp gibi tikler (tek/çift gri/çift mavi); internetsiz açılış düzeltildi (oturum süresi dolmuş + internet yok → artık giriş/splash'te kalmıyor, sohbetler önbellekten açılıyor; gönderirken internet yoksa metin kutuda kalır + "İnternet yok" uyarısı); arama: arayan "Aranıyor…" → karşı telefon çalınca "Çalıyor…"; kalite: 540p (800 kbps) + simulcast 180/360, BALANCED düşüş, ses 48 kbps, DTX kapalı, RED açık, donanım AEC/NS varsa kullanılıyor (eskiden kapalıydı). CI'da 14–17 numaralı internetsiz test ekranları var (saat 2 saat ileri alınıyor).
 - **v1.0.24 (kullanıcı tasarımı onayladı, tuvalde "1 Aralık düzenlemeleri"):** Profil > Gönderimi geri al'a dokununca alttan Kapalı/3/5/10 sn seçim penceresi (`UndoSecondsSheet`). Gizli sohbet: göz simgesi tamamen kaldırıldı → avatarda turkuaz kilit rozeti (`Avatar(secret=)`, çevrimiçi noktası o zaman sağ üste geçer), başlıkta alt satır "Gizli sohbet · 24 saatte silinir" (dokununca `SecretInfoSheet`), turkuaz şerit kaldırıldı; menü/ayar simgeleri Lock. Hatalar: `Throwable.friendly()` + `NO_INTERNET` (util/Util.kt) — ham sunucu (Supabase) hata metni artık gösterilmez; girişte `NoInternetCard` + "Tekrar dene".
 - **Kullanıcının notu:** "PK yazısı" (Peyk başlığı/yazısı) olduğu gibi kalsın, değiştirme.
 - **Gözlem (düzeltilmedi, kullanıcıya soruldu):** tablette Profil sekmesi açılırken 4-5 sn siyah ekran.
